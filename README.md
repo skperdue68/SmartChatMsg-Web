@@ -117,6 +117,16 @@ The server library can also preserve an empty reminder timeline as an unfinished
 New entries default to **On demand**. **On demand** and **Startup** hide scheduling-only fields and do not require event dates, durations or reminder timelines. Switching to **Scheduled** reveals those controls. Switching away preserves the stored schedule for later reuse; inactive scheduling data does not block a full-file save or download.
 
 
+### Standalone recurring reminders (no event)
+
+Set **Run at** to **Recurring (no event)** to announce from the ordinary **Message pool** on chosen weekdays and guild-timezone hours, without creating an event date, event bar or event substitutions. Choose the days, **From** and **Until** (the finish may be earlier than the start to cross midnight), **Repeat every** in whole minutes from 1 to 1440, an optional **Daily maximum**, and **Enabled**. The editor previews the next three announcements and the sidebar shows the next one plus an `Every 30 min`-style summary. These entries are not drawn in the Day/Week/Month overview because they have no actual event.
+
+A simple weekday/hour reminder is saved as a standalone Period Timeline: `timelineVersion = 1`, `mode = "REMINDER"`, a `startDate`/`startTime` repeat anchor, `DAILY` recurrence (all seven days) or `WEEKLY` with a `weekdays` map, and one `reminders` row whose `start`/`finish` use `DAY` anchors with `intervalMinutes`, `messageIds` and `enabled`. `eventDurationMinutes` is omitted and `specialPattern` stays `NONE`. The stored `settings.runAt` remains `"SCHEDULED"` so the addon's scheduler processes the timeline. Reminder timelines travel with event JSON sharing; the guild scheduling timezone must match on import. Switching Run at away keeps the stored timeline for later reuse.
+
+A reminder that the simple form cannot represent exactly (several windows, monthly recurrence, availability rules, one-time notices) opens the full Period Timeline editor instead, keeping the reminder mode; event-only controls such as event duration, special patterns and rotation are hidden, and period starts may follow the reminder anchor.
+
+The companion addon must accept `mode = "REMINDER"`; earlier releases rejected every non-EVENT timeline and discarded the schedule while loading SavedVariables.
+
 ### Ordinary command message pools and delivery settings
 
 On demand and Startup have a message pool for the selected command and guild. Only checked messages are eligible for selection. Reminder periods, scheduled variants and event tokens do not apply. The separate **Message pool** section lists those templates with enable checkboxes and a preview eye icon at the end of each item; the **Message library** below edits their contents. Scheduling controls are hidden for these modes. Its insertion menu offers `%timeofday%`, `%guild%` and `%zone%`. The legacy `%time%`, `%greeting%` and `%morning%` aliases still work in existing templates, but are omitted from the menu to avoid duplicate choices. Switching Run at updates these controls immediately and preserves any stored schedule for later reuse.
@@ -163,7 +173,7 @@ Create named moments with **+ Add important time** in **Important times**. Pick 
 
 ### Current Period Timeline format only
 
-Scheduling uses only the Period Timeline format (`timelineVersion = 1`, `mode = EVENT`). Opening a file, loading a server configuration, reading a latest snapshot or importing a scheduled event rejects older schedule formats; no automatic conversion is performed. Other accounts or events are not partially installed when a file is rejected. Old phase conversion, helper-command combination and older single-event transfer controls have been removed. Use the current Import / Export selection tools for one or many events. On Demand and Startup configurations do not require a schedule.
+Scheduling uses only the Period Timeline format (`timelineVersion = 1` with `mode = EVENT`, or a standalone reminder with `mode = REMINDER`). Opening a file, loading a server configuration, reading a latest snapshot or importing a scheduled event rejects older schedule formats; no automatic conversion is performed. Other accounts or events are not partially installed when a file is rejected. Old phase conversion, helper-command combination and older single-event transfer controls have been removed. Use the current Import / Export selection tools for one or many events. On Demand and Startup configurations do not require a schedule.
 
 
 ### Delivery-control availability
