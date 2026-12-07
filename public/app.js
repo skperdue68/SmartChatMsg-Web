@@ -976,12 +976,12 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
     e.settings.shareGuildOfficerCooldowns=v.shareGuildOfficerCooldowns;delete v.shareGuildOfficerCooldowns;
     e.settings.condensedDateTime=v.condensedDateTime;delete v.condensedDateTime;
     e.settings.runAt = 'SCHEDULED';Object.assign(e.settings,delivery);if(delivery.reminderMinutes===null)delete e.settings.reminderMinutes;
-    delete v.outputChannel;delete v.settingsRunAt;delete v.commandName;delete v.slashCommandName;delete v.eventDurationMinutes;
+    delete v.outputChannel;delete v.settingsRunAt;delete v.commandName;delete v.slashCommandName;
     v.timeZone = guildZone();
     Object.assign(e.command,identity);
     if(reminderTimeline){
       s.startDate=v.eventDate;s.startTime=v.eventTime;delete v.eventDate;delete v.eventTime;delete s.eventDate;delete s.eventTime;delete s.eventDurationMinutes;s.specialPattern='NONE';
-    }else{delete s.startDate;delete s.startTime;delete s.startFold;if(v.eventDurationMinutes===null)delete s.eventDurationMinutes;}
+    }else{delete s.startDate;delete s.startTime;delete s.startFold;if(v.eventDurationMinutes===null){delete s.eventDurationMinutes;delete v.eventDurationMinutes;}}
     Object.assign(s, {timelineVersion:1,mode:reminderTimeline?'REMINDER':'EVENT',reminders:s.reminders||{},importantTimes:s.importantTimes||{}}, v);
     e.settings.schedule=s;
     changed();
