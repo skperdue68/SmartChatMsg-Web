@@ -942,8 +942,8 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
       const boxes=[...document.querySelectorAll('#ordinary-message-pool [data-ordinary-message]')],checked=boxes.filter(x=>x.checked).map(x=>x.dataset.ordinaryMessage);
       if(!boxes.length){status('Add a message to the library before creating a recurring reminder.',true);return;}
       if(!checked.length){status('Choose at least one message in Message pool for this recurring reminder.',true);return;}
-      const existing=model.compactReminderState(s);
-      let schedule;try{schedule=model.compactReminderSchedule({...draft,timeZone:guildZone(),messageIds:checked,id:existing?.id||crypto.randomUUID(),label:existing?.label||'Recurring reminder',startDate:existing?.startDate});requireValidTimeline(schedule);}catch(error){status(error.message,true);return;}
+      const existing=model.compactReminderState(s),base=existing&&s?.mode==='REMINDER'?s:null;
+      let schedule;try{schedule=model.compactReminderSchedule({...draft,timeZone:guildZone(),messageIds:checked,id:existing?.id||crypto.randomUUID(),label:existing?.label||'Recurring reminder',startDate:existing?.startDate,base});requireValidTimeline(schedule);}catch(error){status(error.message,true);return;}
       applyCommon();e.settings.runAt='SCHEDULED';e.settings.schedule=schedule;
       changed();renderList();return;
     }

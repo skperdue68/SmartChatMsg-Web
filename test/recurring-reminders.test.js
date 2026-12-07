@@ -83,6 +83,33 @@ test('reminder schedules survive a SavedVariables roundtrip with string keys',()
  assert.equal(model.nextScheduleOccurrence(loaded,seconds('2026-12-02T00:00Z')),seconds('2026-12-03T00:00Z'));
 });
 
+test('editing a compact reminder preserves fields the simple form does not show',()=>{
+ const s=reminder();
+ s.occurrenceExceptions={'2026-12-10':{action:'KEEP'}};
+ s.messageVariants={'m1':'ALL'};
+ s.importantTimes={tickets:{label:'Tickets close',offsetMinutes:-60}};
+ s.reminders[1].lateMinutes=12;
+ s.reminders[1].label='Evening crew';
+ s.reminders[1].availability={enabled:false,maxPerDay:4};
+ const updated=model.compactReminderSchedule({base:s,timeZone:'ET',days:[3,5],startMinute:18*60,endMinute:21*60,intervalMinutes:45,maxPerDay:4,messageIds:['m2'],enabled:true,startDate:s.startDate});
+ assert.equal(updated.mode,'REMINDER');assert.equal(updated.startDate,'2026-12-02');
+ assert.deepEqual(Object.keys(updated.weekdays).sort(),['3','5']);
+ assert.equal(updated.recurrence,'WEEKLY');
+ assert.deepEqual(updated.reminders[1].start,{kind:'DAY',days:0,time:'06:00 PM'});
+ assert.deepEqual(updated.reminders[1].finish,{kind:'DAY',days:0,time:'09:00 PM'});
+ assert.equal(updated.reminders[1].intervalMinutes,45);
+ assert.equal(updated.reminders[1].lateMinutes,12);
+ assert.equal(updated.reminders[1].label,'Evening crew');
+ assert.equal(updated.reminders[1].id,'evening');
+ assert.equal(updated.reminders[1].availability.maxPerDay,4);
+ assert.deepEqual(Object.values(updated.reminders[1].messageIds),['m2']);
+ assert.equal(updated.occurrenceExceptions['2026-12-10'].action,'KEEP');
+ assert.equal(updated.messageVariants['m1'],'ALL');
+ assert.equal(updated.importantTimes.tickets.label,'Tickets close');
+ assert.notEqual(updated.reminders,s.reminders,'the loaded schedule is not mutated');
+ assert.deepEqual(model.validateTimelineForAddon(updated),[]);
+});
+
 test('reminder timelines travel through portable sharing and keep the pool',async()=>{
  const {exportEventBundle,readEventBundle,importEventBundle}=await portable();
  const s=reminder(),account={commands:seq([{id:'c',name:'Recruit'}]),messages:seq([{id:'m1',commandId:'c',guildName:'guild',guildIndex:1,text:'Recruit with us'}]),schedulingTimeZone:'ET',commandGuildSettings:{c:{guild:{runAt:'SCHEDULED',schedule:s}}},chatChannels:{}};

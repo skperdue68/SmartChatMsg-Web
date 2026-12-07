@@ -1802,6 +1802,7 @@ export function compactReminderSchedule({
   label = "Recurring reminder",
   startDate,
   nowUtc = Math.floor(Date.now() / 1000),
+  base = null,
 } = {}) {
   const chosen = [...new Set(days)].filter((day) => Number.isInteger(day) && day >= 1 && day <= 7).sort((a, b) => a - b);
   if (!chosen.length) throw Error("Choose at least one announcement weekday.");
@@ -1811,31 +1812,46 @@ export function compactReminderSchedule({
   if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440) throw Error("Repeat every must be a whole number from 1 to 1440 minutes.");
   if (maxPerDay !== undefined && (!Number.isInteger(maxPerDay) || maxPerDay < 1 || maxPerDay > 1000)) throw Error("Daily maximum must be a whole number from 1 to 1000, or unlimited.");
   if (!["ET", "CT", "MT", "PT"].includes(timeZone)) throw Error("Choose ET, CT, MT, or PT for the addon timezone.");
-  const anchor = date(startDate) ? startDate : dateKeyFromCivil(civil(nowUtc, timeZone));
+  // Editing an existing reminder patches the loaded schedule so fields the
+  // simple form does not expose (cancellations, late allowance, message
+  // variants, quotas and unknown keys) survive the round trip.
+  const reusable = base?.mode === "REMINDER" && values(base.reminders).length === 1 ? base : null;
+  const schedule = reusable
+    ? cloneSavedData(reusable)
+    : { timelineVersion: 1, mode: "REMINDER", specialPattern: "NONE", importantTimes: {}, messageVariants: {}, reminders: {} };
+  const existingRow = reusable ? values(schedule.reminders)[0] : null;
+  const anchor = date(startDate)
+    ? startDate
+    : date(schedule.startDate)
+      ? schedule.startDate
+      : dateKeyFromCivil(civil(nowUtc, timeZone));
   if (!date(anchor)) throw Error("Choose a valid reminder start date.");
   const daily = chosen.length === 7;
   const end = endMinute % 1440;
   const finishDays = endMinute <= startMinute || endMinute === 1440 ? 1 : 0;
   const weekdays = {};
   if (!daily) for (const day of chosen) setLuaValue(weekdays, day, true);
-  const row = {
-    id,
-    label,
-    start: { kind: "DAY", days: 0, time: clockFromMinute(startMinute) },
-    finish: { kind: "DAY", days: finishDays, time: clockFromMinute(end) },
-    once: false,
-    timeSensitive: false,
-    lateMinutes: 5,
-    intervalMinutes,
-    enabled: enabled !== false,
-    paused: false,
-    messageIds: {},
-  };
+  const row = existingRow
+    ? { ...existingRow }
+    : { id, label, once: false, timeSensitive: false, lateMinutes: 5, paused: false };
+  row.id ??= id;
+  row.label ??= label;
+  row.start = { kind: "DAY", days: 0, time: clockFromMinute(startMinute) };
+  row.finish = { kind: "DAY", days: finishDays, time: clockFromMinute(end) };
+  row.intervalMinutes = intervalMinutes;
+  row.enabled = enabled !== false;
+  if (row.enabled) row.paused = false;
+  row.messageIds = {};
   for (const [index, messageId] of messageIds.entries()) setLuaValue(row.messageIds, index + 1, String(messageId));
-  if (maxPerDay !== undefined) row.availability = normalizeReminderAvailability({ enabled: false, maxPerDay });
-  const reminders = {};
-  setLuaValue(reminders, 1, row);
-  return {
+  if (maxPerDay !== undefined) {
+    row.availability = existingRow && object(row.availability)
+      ? { ...row.availability, maxPerDay }
+      : normalizeReminderAvailability({ enabled: false, maxPerDay });
+  } else if (existingRow && object(row.availability)) {
+    delete row.availability.maxPerDay;
+    if (!Object.keys(row.availability).length) delete row.availability;
+  }
+  Object.assign(schedule, {
     timelineVersion: 1,
     mode: "REMINDER",
     timeZone,
@@ -1843,13 +1859,13 @@ export function compactReminderSchedule({
     startTime: clockFromMinute(startMinute),
     recurrence: daily ? "DAILY" : "WEEKLY",
     specialPattern: "NONE",
-    weekdays,
     enabled: enabled !== false,
-    paused: false,
-    importantTimes: {},
-    messageVariants: {},
-    reminders,
-  };
+    weekdays,
+  });
+  if (schedule.enabled) schedule.paused = false;
+  schedule.reminders = {};
+  setLuaValue(schedule.reminders, 1, row);
+  return schedule;
 }
 export function recurrenceDescription(schedule){
  const recurrence=schedule.recurrence||'NONE';if(recurrence==='NONE')return 'One-time event';
