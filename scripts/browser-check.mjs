@@ -1431,6 +1431,7 @@ async function compactReminderReopenPreservesHiddenData(){
   await page.locator('[data-field=settingsRunAt]').selectOption('REMINDER');
   assert.equal(await page.locator('#recurring-settings').isVisible(),true);
   assert.equal(await page.locator('#reminder-timeline').isVisible(),false);
+  for(const day of ['1','3','5','7'])await page.locator('[data-rec-day="'+day+'"]').uncheck();
   for(const day of ['2','4','6'])await page.locator('[data-rec-day="'+day+'"]').check();
   await page.locator('[data-rec=start]').fill('19:00');
   await page.locator('[data-rec=end]').fill('22:00');
