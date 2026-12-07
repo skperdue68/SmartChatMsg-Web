@@ -40,7 +40,7 @@ export function accounts(data) {
 }
 export function requireCurrentScheduleFormat(data){
  for(const account of accounts(data))for(const [id,guilds] of Object.entries(account.value.commandGuildSettings||{}))for(const [guild,settings] of Object.entries(guilds||{})){
-  if(settings?.schedule&&(settings.schedule.timelineVersion!==1||settings.schedule.mode!=='EVENT'))throw Error(`${account.name} / ${guild} / ${id}: unsupported schedule format. Only current Period Timeline schedules can be loaded; older schedules are not converted.`);
+  if(settings?.schedule&&(settings.schedule.timelineVersion!==1||!['EVENT','REMINDER'].includes(settings.schedule.mode)))throw Error(`${account.name} / ${guild} / ${id}: unsupported schedule format. Only current event or standalone reminder Period Timelines can be loaded; older schedules are not converted.`);
  }
  return data;
 }
@@ -535,7 +535,7 @@ export function reminderWindows(schedule, eventAtUtc, options = {}) {
         row.once && !row.onceUntilFinish
           ? start + Number(row.lateMinutes ?? 5) * 60
           : resolveReminderAnchor(schedule,eventAtUtc,row.finish);
-    if(!options.uncapped && schedule.eventDurationMinutes!==undefined && !row.allowAfterEventEnd){
+    if(!options.uncapped && schedule.mode!=='REMINDER' && schedule.eventDurationMinutes!==undefined && !row.allowAfterEventEnd){
       const ending=eventAtUtc+schedule.eventDurationMinutes*60;
       if(!(row.once && start===ending))end=Math.min(end,ending);
     }
@@ -1164,6 +1164,7 @@ export function validateEventRotation(schedule = {}) {
   const errors=validateMonthlyWeekdayRule(schedule), activities=values(schedule.rotationEvents), ids=new Set();
   for(const key of ['regularEventLabel','monthFinalEventLabel'])if(schedule[key]!==undefined&&(typeof schedule[key]!=='string'||Array.from(schedule[key]).length>80))errors.push('Event labels must be text of up to 80 characters.');
   if(schedule.specialPattern!==undefined && !['NONE','MONTH_FINAL','FACTION_ROTATION','EVENT_ROTATION'].includes(schedule.specialPattern)) errors.push('Choose a valid special pattern.');
+  if(schedule.mode==='REMINDER'&&(schedule.specialPattern||'NONE')!=='NONE')errors.push('Standalone reminders cannot use a special pattern.');
   if(schedule.specialPattern==='EVENT_ROTATION' && ((schedule.mode||'EVENT')!=='EVENT'||(schedule.recurrence||'NONE')==='NONE'))errors.push('Rotating events require a recurring EVENT schedule.');
   if((schedule.rotationEvents!==undefined && activities.length>0) || schedule.specialPattern==='EVENT_ROTATION') {
     const table=schedule.rotationEvents;
@@ -1200,8 +1201,11 @@ export function validateTimelineForAddon(schedule) {
       errors.push(`${label} must use consecutive numeric keys starting at 1.`);
     return values(table);
   };
-  if (schedule.timelineVersion !== 1 || schedule.mode !== "EVENT")
-    errors.push("Use event timeline version 1.");
+  const standalone = schedule.mode === "REMINDER";
+  if (schedule.timelineVersion !== 1 || !["EVENT", "REMINDER"].includes(schedule.mode))
+    errors.push("Use timeline version 1 with the EVENT or REMINDER mode.");
+  if (standalone && (schedule.specialPattern || "NONE") !== "NONE")
+    errors.push("Standalone reminders cannot use a special pattern.");
   if (
     ![
       "NONE",
@@ -1218,15 +1222,18 @@ export function validateTimelineForAddon(schedule) {
     errors.push("Choose ET, CT, MT, or PT for the addon timezone.");
   if(schedule.eventDurationMinutes!==undefined && !integer(schedule.eventDurationMinutes,0,5256000))errors.push("Event duration must be zero or more whole minutes, or blank.");
   for(const flag of ["enabled","paused"])if(schedule[flag]!==undefined&&typeof schedule[flag]!=="boolean")errors.push("Event state flags must be boolean values.");
-  const eventDate = date(schedule.eventDate);
+  const anchorDate = date(standalone ? schedule.startDate : schedule.eventDate),
+    anchorTime = standalone ? schedule.startTime : schedule.eventTime;
   if (
-    !eventDate ||
-    eventDate[0] < 2007 ||
-    eventDate[0] > 2099 ||
-    !/^\d{1,2}:\d{2}\s+[AP]M$/i.test(schedule.eventTime || "")
+    !anchorDate ||
+    anchorDate[0] < 2007 ||
+    anchorDate[0] > 2099 ||
+    !/^\d{1,2}:\d{2}\s+[AP]M$/i.test(anchorTime || "")
   )
     errors.push(
-      "Use an actual event date from 2007 to 2099 and an AM/PM clock.",
+      standalone
+        ? "Use a reminder start date from 2007 to 2099 and an AM/PM clock."
+        : "Use an actual event date from 2007 to 2099 and an AM/PM clock.",
     );
   let event;
   try {
@@ -1715,6 +1722,151 @@ export function messageSelectionStats(message, pool) {
  return {lastUsedAt:timestamp(message),useCount:count(message),rank:index<0?null:index+1,weight,totalWeight,chance:totalWeight?100*weight/totalWeight:0};
 }
 
+// Standalone reminders use timelineVersion 1 with mode "REMINDER". They repeat
+// from their own start date and clock instead of around an event, and the addon
+// ignores eventDurationMinutes for them.
+export const reminderMode = (schedule) => schedule?.mode === "REMINDER";
+function minuteOfClock(value) {
+  const c = clock(value);
+  return c ? c[0] * 60 + c[1] : NaN;
+}
+function clockFromMinute(minutes) {
+  const h = Math.floor(minutes / 60) % 24,
+    m = minutes % 60;
+  return `${String(h % 12 || 12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
+}
+function dateKeyFromCivil(c) {
+  return c.slice(0, 3).map((n, i) => String(n).padStart(i ? 2 : 4, "0")).join("-");
+}
+function weekdayOfDateKey(key) {
+  const d = date(key);
+  return d ? new Date(stamp(d) * 1000).getUTCDay() + 1 : null;
+}
+// A compact reminder is one repeating window that the simple weekday/hour form
+// can represent exactly. Anything else keeps the full Period Timeline editor.
+export function compactReminderState(schedule) {
+  if (schedule?.mode !== "REMINDER") return null;
+  const rows = values(schedule.reminders);
+  if (rows.length !== 1) return null;
+  const row = rows[0];
+  if (!object(row) || row.once || row.timeSensitive || row.allowAfterEventEnd) return null;
+  if (row.availability?.enabled === true) return null;
+  if (row.start?.kind !== "DAY" || row.finish?.kind !== "DAY" || row.start.days !== 0) return null;
+  if (![0, 1].includes(row.finish.days)) return null;
+  const start = minuteOfClock(row.start.time);
+  let end = minuteOfClock(row.finish.time);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+  const crosses = row.finish.days === 1;
+  if (crosses) {
+    if (end >= start) return null;
+    end += 1440;
+  } else if (end <= start) return null;
+  const recurrence = schedule.recurrence || "NONE";
+  let days;
+  if (recurrence === "DAILY") days = [1, 2, 3, 4, 5, 6, 7];
+  else if (recurrence === "WEEKLY") {
+    days = Object.entries(schedule.weekdays || {})
+      .filter(([, allowed]) => allowed === true)
+      .map(([key]) => Number(key))
+      .sort((a, b) => a - b);
+    if (!days.length) {
+      const weekday = weekdayOfDateKey(schedule.startDate);
+      if (!weekday) return null;
+      days = [weekday];
+    }
+  } else return null;
+  return {
+    id: row.id,
+    label: row.label || "Recurring reminder",
+    days,
+    startMinute: start,
+    endMinute: end % 1440,
+    intervalMinutes: row.intervalMinutes ?? 60,
+    maxPerDay: row.availability?.maxPerDay,
+    enabled:
+      schedule.enabled !== false && !schedule.paused && row.enabled !== false && !row.paused,
+    startDate: schedule.startDate,
+    messageIds: values(row.messageIds).map(String),
+  };
+}
+export function compactReminderSchedule({
+  timeZone = "ET",
+  days = [1, 2, 3, 4, 5, 6, 7],
+  startMinute = 19 * 60,
+  endMinute = 22 * 60,
+  intervalMinutes = 30,
+  maxPerDay,
+  messageIds = [],
+  enabled = true,
+  id = globalThis.crypto?.randomUUID?.() || `reminder-${Date.now()}`,
+  label = "Recurring reminder",
+  startDate,
+  nowUtc = Math.floor(Date.now() / 1000),
+  base = null,
+} = {}) {
+  const chosen = [...new Set(days)].filter((day) => Number.isInteger(day) && day >= 1 && day <= 7).sort((a, b) => a - b);
+  if (!chosen.length) throw Error("Choose at least one announcement weekday.");
+  if (!Number.isInteger(startMinute) || startMinute < 0 || startMinute > 1439) throw Error("Choose a valid announcement start clock.");
+  if (!Number.isInteger(endMinute) || endMinute < 1 || endMinute > 1440) throw Error("Choose a valid announcement finish clock.");
+  if (startMinute === endMinute && endMinute !== 1440) throw Error("Announcement hours must start and finish at different times.");
+  if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440) throw Error("Repeat every must be a whole number from 1 to 1440 minutes.");
+  if (maxPerDay !== undefined && (!Number.isInteger(maxPerDay) || maxPerDay < 1 || maxPerDay > 1000)) throw Error("Daily maximum must be a whole number from 1 to 1000, or unlimited.");
+  if (!["ET", "CT", "MT", "PT"].includes(timeZone)) throw Error("Choose ET, CT, MT, or PT for the addon timezone.");
+  // Editing an existing reminder patches the loaded schedule so fields the
+  // simple form does not expose (cancellations, late allowance, message
+  // variants, quotas and unknown keys) survive the round trip.
+  const reusable = base?.mode === "REMINDER" && values(base.reminders).length === 1 ? base : null;
+  const schedule = reusable
+    ? cloneSavedData(reusable)
+    : { timelineVersion: 1, mode: "REMINDER", specialPattern: "NONE", importantTimes: {}, messageVariants: {}, reminders: {} };
+  const existingRow = reusable ? values(schedule.reminders)[0] : null;
+  const anchor = date(startDate)
+    ? startDate
+    : date(schedule.startDate)
+      ? schedule.startDate
+      : dateKeyFromCivil(civil(nowUtc, timeZone));
+  if (!date(anchor)) throw Error("Choose a valid reminder start date.");
+  const daily = chosen.length === 7;
+  const end = endMinute % 1440;
+  const finishDays = endMinute <= startMinute || endMinute === 1440 ? 1 : 0;
+  const weekdays = {};
+  if (!daily) for (const day of chosen) setLuaValue(weekdays, day, true);
+  const row = existingRow
+    ? { ...existingRow }
+    : { id, label, once: false, timeSensitive: false, lateMinutes: 5, paused: false };
+  row.id ??= id;
+  row.label ??= label;
+  row.start = { kind: "DAY", days: 0, time: clockFromMinute(startMinute) };
+  row.finish = { kind: "DAY", days: finishDays, time: clockFromMinute(end) };
+  row.intervalMinutes = intervalMinutes;
+  row.enabled = enabled !== false;
+  if (row.enabled) row.paused = false;
+  row.messageIds = {};
+  for (const [index, messageId] of messageIds.entries()) setLuaValue(row.messageIds, index + 1, String(messageId));
+  if (maxPerDay !== undefined) {
+    row.availability = existingRow && object(row.availability)
+      ? { ...row.availability, maxPerDay }
+      : normalizeReminderAvailability({ enabled: false, maxPerDay });
+  } else if (existingRow && object(row.availability)) {
+    delete row.availability.maxPerDay;
+    if (!Object.keys(row.availability).length) delete row.availability;
+  }
+  Object.assign(schedule, {
+    timelineVersion: 1,
+    mode: "REMINDER",
+    timeZone,
+    startDate: anchor,
+    startTime: clockFromMinute(startMinute),
+    recurrence: daily ? "DAILY" : "WEEKLY",
+    specialPattern: "NONE",
+    enabled: enabled !== false,
+    weekdays,
+  });
+  if (schedule.enabled) schedule.paused = false;
+  schedule.reminders = {};
+  setLuaValue(schedule.reminders, 1, row);
+  return schedule;
+}
 export function recurrenceDescription(schedule){
  const recurrence=schedule.recurrence||'NONE';if(recurrence==='NONE')return 'One-time event';
  const interval=Math.max(1,Math.floor(Number(schedule.interval||schedule.recurrenceInterval||1)));

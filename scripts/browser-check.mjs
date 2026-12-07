@@ -1423,6 +1423,67 @@ async function libraryHttpIntegration(){
  }
 }
 
+async function compactReminderReopenPreservesHiddenData(){
+ const d=fixture(),cfg=d.Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha;
+ delete cfg.schedule;cfg.runAt='ON_DEMAND';
+ const {page,errors}=await open(d);
+ try{
+  await page.locator('[data-field=settingsRunAt]').selectOption('REMINDER');
+  assert.equal(await page.locator('#recurring-settings').isVisible(),true);
+  assert.equal(await page.locator('#reminder-timeline').isVisible(),false);
+  for(const day of ['1','3','5','7'])await page.locator('[data-rec-day="'+day+'"]').uncheck();
+  for(const day of ['2','4','6'])await page.locator('[data-rec-day="'+day+'"]').check();
+  await page.locator('[data-rec=start]').fill('19:00');
+  await page.locator('[data-rec=end]').fill('22:00');
+  await page.locator('[data-rec=interval]').fill('30');
+  await page.locator('[data-ordinary-message="message-one"]').check();
+  await page.locator('#save-event').click();
+  let saved=(await downloadData(page)).Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha;
+  assert.equal(saved.runAt,'SCHEDULED');
+  assert.equal(saved.schedule.mode,'REMINDER');
+  assert.equal(saved.schedule.recurrence,'WEEKLY');
+  assert.deepEqual(Object.keys(saved.schedule.weekdays).sort(),['2','4','6']);
+  assert.equal(saved.schedule.reminders[1].intervalMinutes,30);
+  assert.deepEqual(Object.values(saved.schedule.reminders[1].messageIds),['message-one']);
+  const anchor=saved.schedule.startDate;assert.match(anchor,/^\d{4}-\d{2}-\d{2}$/);
+  // Fields the simple form never shows, as an addon-saved file can carry.
+  saved.schedule.occurrenceExceptions={'2026-12-10':{action:'KEEP'}};
+  saved.schedule.messageVariants={'message-one':'ALL'};
+  saved.schedule.importantTimes={tickets:{label:'Tickets close',offsetMinutes:-60}};
+  saved.schedule.reminders[1].lateMinutes=12;
+  saved.schedule.reminders[1].label='Evening crew';
+  saved.schedule.reminders[1].availability={enabled:false,maxPerDay:4};
+  const reopened=fixture(),again=reopened.Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha;
+  again.runAt='SCHEDULED';again.schedule=saved.schedule;
+  await page.locator('#open').setInputFiles({name:'SmartChatMsg.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(reopened))});
+  await page.locator('#events .event-item').first().waitFor();
+  await page.locator('#events .event-item').first().click();
+  await page.waitForFunction(()=>document.querySelector('[data-rec=maxPerDay]')?.value==='4');
+  assert.equal(await page.locator('#recurring-settings').isVisible(),true);
+  assert.equal(await page.locator('#reminder-timeline').isVisible(),false);
+  assert.equal(await page.locator('[data-rec-day="2"]').isChecked(),true);
+  assert.equal(await page.locator('[data-rec-day="4"]').isChecked(),true);
+  assert.equal(await page.locator('[data-rec-day="6"]').isChecked(),true);
+  assert.equal(await page.locator('[data-rec=start]').inputValue(),'19:00');
+  assert.equal(await page.locator('[data-rec=interval]').inputValue(),'30');
+  await page.locator('[data-rec=interval]').fill('45');
+  await page.locator('#save-event').click();
+  const out=(await downloadData(page)).Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha.schedule;
+  assert.equal(out.mode,'REMINDER');
+  assert.equal(out.startDate,anchor);
+  assert.equal(out.reminders[1].intervalMinutes,45);
+  assert.equal(out.reminders[1].lateMinutes,12);
+  assert.equal(out.reminders[1].label,'Evening crew');
+  assert.equal(out.occurrenceExceptions['2026-12-10'].action,'KEEP');
+  assert.equal(out.messageVariants['message-one'],'ALL');
+  assert.equal(out.importantTimes.tickets.label,'Tickets close');
+  assert.equal(out.reminders[1].availability.maxPerDay,4);
+  assert.deepEqual(Object.values(out.reminders[1].messageIds),['message-one']);
+  assert.equal(out.reminders[1].start.time,'07:00 PM');
+  assert.deepEqual(errors,[]);
+ }finally{await page.close();}
+}
+
 try {
   await dailyLimitScope();
   await compactSchedulingSliders();
@@ -1482,6 +1543,7 @@ try {
   await monthFinalLabelsAndNextSidebar();
   await commandFieldPresentationAndUsage();
   await overviewPeriodNavigationAndSharedCooldowns();
+  await compactReminderReopenPreservesHiddenData();
 
 
 

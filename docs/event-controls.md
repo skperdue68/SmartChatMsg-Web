@@ -110,6 +110,18 @@ Server library lists complete configurations saved by visitors. Loading one open
 
 All scheduling clocks are labeled server time and use the configured guild/event timezone, not the computer or Node host timezone. Preview simulation follows that same timezone. Native time-picker buttons sit beside the clock text.
 
+## Standalone recurring reminders without an event
+
+Choose **Run at → Recurring (no event)** when an announcement should repeat on a weekday/hour schedule instead of around an event. There is no Event Date, event duration or Period Timeline for these entries, so nothing is drawn as an event in Day, Week or Month overview. Messages come from the command's ordinary **Message pool**, and event substitutions remain unavailable; `%timeofday%`, `%guild%` and `%zone%` still work.
+
+The simple form controls announcement weekdays, **From** and **Until** in the guild scheduling timezone (the finish may be earlier than the start to cross midnight), **Repeat every** whole minutes (1–1440), an optional **Daily maximum**, and **Enabled**. It lists the next three announcement times for review. The sidebar shows the next announcement and a summary such as `Tue, Thu · 07:00 PM–10:00 PM ET · every 30 min`.
+
+Saving writes a standalone Period Timeline: `timelineVersion = 1`, `mode = "REMINDER"`, a `startDate`/`startTime` anchor for the repeat, `DAILY` recurrence (all seven days) or `WEEKLY` with a `weekdays` map, and one `reminders` row with `DAY` anchors, `intervalMinutes`, `messageIds` and `enabled`. `eventDurationMinutes` is omitted and `specialPattern` stays `NONE`. `settings.runAt` is stored as `"SCHEDULED"` so the addon's scheduler engages the timeline. Reminder timelines travel through event JSON sharing, and import skips a record whose timezone differs from the destination guild.
+
+A reminder the simple form cannot represent exactly (several windows, monthly recurrence, availability rules, one-time notices) falls back to the full Period Timeline editor with the **STANDALONE REMINDER** badge. Event-only controls such as event duration, special patterns and rotation are hidden, and period starts may follow the reminder anchor.
+
+The companion addon must accept `mode = "REMINDER"`: earlier releases rejected every non-EVENT timeline and discarded the schedule while loading SavedVariables.
+
 ## Rotating event and cancellations
 
 Choose **Scheduled**, a repeating cadence, and **Special pattern → Rotating event**. Open the automatically expanded Rotating event section, add activity names in order, and set **Occurrences per activity**. For example, a weekly trial with three names and a value of 1 cycles through those names every three scheduled events. A value of 2 uses each name twice before advancing. The original Event Date anchors the first selection; you do not need to run ESO every week to keep the rotation aligned.

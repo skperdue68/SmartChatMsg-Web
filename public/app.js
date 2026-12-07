@@ -192,14 +192,57 @@ function commandDeliveryMarkup(event){
  const controls=[{key:'reminderMinutes',label:'Repeat Frequency',help:'Off stops timed repetition; manual use remains available.',value:c.reminderMinutes,min:0,max:1440,ticks:[[0,'Off'],[360,'6h'],[720,'12h'],[1080,'18h'],[1440,'24h']]},{key:'reminderRetryMinutes',label:'Retry Delay',help:'How often to try sending again if send fails',value:c.reminderRetryMinutes??0,min:0,max:60,ticks:[[0,'Off'],[15,'15m'],[30,'30m'],[45,'45m'],[60,'1h']]},{key:'autoPopulateCooldownMinutes',label:'Cooldown',help:'Delay before trying to send again',value:c.autoPopulateCooldownMinutes??60,min:15,max:480,exactMin:1,ticks:[[15,'15m'],[120,'2h'],[240,'4h'],[360,'6h'],[480,'8h']]}];
  return `<section class="command-delivery"><h3>Command delivery</h3><div id="ordinary-delivery"><p class="help">Drag a slider or type exact minutes. The duration label updates with your selection.</p><div class="minute-slider-list">${controls.map(minuteSliderMarkup).join('')}</div></div><div class="command-delivery-flags"><label class="check"><input type="checkbox" data-command-option="autoPopulateOnZone" ${c.autoPopulateOnZone?'checked':''}>Auto Populate Chat on Zone</label><label class="check"><input type="checkbox" data-command-option="openStatusPanelOnRun" ${c.openStatusPanelOnRun?'checked':''}>Open Status Panel on Run</label><label class="command-sound-field">Notify Sound<select data-command-option="populateSound">${opts(sounds.map(key=>[key,key==='NONE'?'NONE — Silent':key==='DUEL_START'?'DUEL_START — Default':key]),current)}</select></label></div></section>`;
 }
+function recurringClock(schedule,at){
+ return new Date(at*1000).toLocaleString('en-US',{timeZone:zoneNames[schedule?.timeZone||'ET'],weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});
+}
+function minuteClockValue(minutes){return String(Math.floor((minutes??0)/60)%24).padStart(2,'0')+':'+String((minutes??0)%60).padStart(2,'0');}
+function compactReminderMarkup(event){
+ const state=model.compactReminderState(event.settings.schedule),s={days:[1,2,3,4,5,6,7],startMinute:19*60,endMinute:22*60,intervalMinutes:30,enabled:true,...(state||{})},zone=guildZone();
+ const days=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+ return `<div id="recurring-settings" hidden><h3>Recurring reminder</h3><p class="help">Announces a message from the pool below on the chosen days and hours, with no event date, event bar or event substitutions. Clocks use the guild timezone (${esc(zone)}). This is saved as a standalone Period Timeline (mode REMINDER) for the addon.</p><div class="actions weekdays">${days.map((d,i)=>`<label class="check"><input type="checkbox" data-rec-day="${i+1}" ${s.days.includes(i+1)?'checked':''}>${d.slice(0,3)}</label>`).join('')}</div><div class="grid"><label>From<span class="clock-control"><input type="time" data-rec="start" value="${minuteClockValue(s.startMinute)}" step="60"><span class="clock-zone">${esc(zone)}</span></span></label><label>Until<span class="clock-control"><input type="time" data-rec="end" value="${minuteClockValue((s.endMinute??1320)%1440)}" step="60"><span class="clock-zone">${esc(zone)}</span></span></label><label>Repeat every (minutes)<input type="number" data-rec="interval" min="1" max="1440" step="1" value="${esc(s.intervalMinutes??30)}"></label><label>Daily maximum (optional)<input type="number" data-rec="maxPerDay" min="1" max="1000" step="1" value="${esc(s.maxPerDay??'')}"></label></div><div class="actions"><label class="check"><input type="checkbox" data-rec="enabled" ${s.enabled?'checked':''}>Enabled</label></div><p class="help" id="recurring-next" aria-live="polite"></p></div>`;
+}
+function compactReminderDraft(){
+ const panel=document.querySelector('#recurring-settings');if(!panel)throw Error('Recurring settings are unavailable. Reopen this entry.');
+ const read=key=>panel.querySelector(`[data-rec="${key}"]`),minute=value=>{const m=/^(\d{2}):(\d{2})$/.exec(value||'');return m?Number(m[1])*60+Number(m[2]):NaN;};
+ const days=[...panel.querySelectorAll('[data-rec-day]:checked')].map(el=>Number(el.dataset.recDay)).sort((a,b)=>a-b),start=minute(read('start').value),rawEnd=minute(read('end').value);
+ if(!days.length)throw Error('Choose at least one announcement weekday.');
+ if(!Number.isInteger(start))throw Error('Choose a valid announcement start clock.');
+ if(!Number.isInteger(rawEnd))throw Error('Choose a valid announcement finish clock.');
+ const draft={days,startMinute:start,endMinute:rawEnd===0?1440:rawEnd,intervalMinutes:read('interval').value===''?NaN:Number(read('interval').value),enabled:read('enabled').checked};
+ if(draft.startMinute===draft.endMinute&&draft.endMinute!==1440)throw Error('Announcement hours must start and finish at different times.');
+ if(!Number.isInteger(draft.intervalMinutes)||draft.intervalMinutes<1||draft.intervalMinutes>1440)throw Error('Repeat every must be a whole number from 1 to 1440 minutes.');
+ if(read('maxPerDay').value!==''){const max=Number(read('maxPerDay').value);if(!Number.isInteger(max)||max<1||max>1000)throw Error('Daily maximum must be a whole number from 1 to 1000, or unlimited.');draft.maxPerDay=max;}
+ return draft;
+}
+function bindCompactReminder(event){
+ const panel=document.querySelector('#recurring-settings');if(!panel)return;
+ const refresh=()=>{
+  const note=panel.querySelector('#recurring-next');
+  try{
+   const candidate=model.compactReminderSchedule({...compactReminderDraft(),timeZone:guildZone(),messageIds:[]});
+   const now=Math.floor(Date.now()/1000),next=model.projectedOccurrences(candidate,now,now+14*86400).slice(0,3);
+   note.textContent=next.length?'Next reminders: '+next.map(at=>recurringClock(candidate,at)).join(' · '):'No reminders in the next 14 days with these settings.';note.classList.remove('invalid');
+  }catch(error){note.textContent=error.message;note.classList.add('invalid');}
+ };
+ panel.addEventListener('input',refresh);panel.addEventListener('change',refresh);panel._refreshRecurring=refresh;
+ if(document.querySelector('#detail [data-field=settingsRunAt]')?.value==='REMINDER')refresh();else panel.querySelector('#recurring-next').textContent='';
+}
+function refreshModeLabels(){
+ const reminder=document.querySelector('#detail [data-field=settingsRunAt]')?.value==='REMINDER';
+ const caption=(selector,text)=>{const el=document.querySelector(selector);if(!el)return;const cap=el.closest('label')?.querySelector('.field-caption');if(cap?.firstChild)cap.firstChild.textContent=text;};
+ caption('#detail [data-field=eventDate]',reminder?'Reminder date':'Event Date');
+ caption('#detail [data-field=eventTime]',reminder?'Reminder time':'Event Start Time');
+ caption('#next-occurrence',reminder?'Next reminder occurrence':'Next Event Occurrence');
+}
 function refreshCommandDelivery(){
  const panel=document.querySelector('.event-settings'),read=key=>panel?.querySelector(`[data-command-option="${key}"]`);if(!read('reminderMinutes'))return;
- document.querySelector('#ordinary-delivery').hidden=editorIsScheduled();
- read('autoPopulateOnZone').closest('label').hidden=editorIsScheduled();
+ const ordinary=['ON_DEMAND','STARTUP'].includes(document.querySelector('#detail [data-field=settingsRunAt]')?.value||selectedEvent()?.settings.runAt||'ON_DEMAND');
+ document.querySelector('#ordinary-delivery').hidden=!ordinary;
+ read('autoPopulateOnZone').closest('label').hidden=!ordinary;
  const frequency=Number(read('reminderMinutes').value),cooldown=Number(read('autoPopulateCooldownMinutes').value),retryCap=Number.isInteger(frequency)&&frequency>0&&Number.isInteger(cooldown)&&cooldown>0?Math.min(frequency,cooldown):0;
  read('reminderRetryMinutes').max=String(retryCap);
- if(!editorIsScheduled()&&Number(read('reminderRetryMinutes').value)>retryCap)read('reminderRetryMinutes').value=String(retryCap);
- const retryDisabled=editorIsScheduled()||read('autoPopulateOnZone').checked||!(Number(read('reminderMinutes').value)>0);
+ if(ordinary&&Number(read('reminderRetryMinutes').value)>retryCap)read('reminderRetryMinutes').value=String(retryCap);
+ const retryDisabled=!ordinary||read('autoPopulateOnZone').checked||!(Number(read('reminderMinutes').value)>0);
  read('reminderRetryMinutes').disabled=retryDisabled;
  for(const key of ['reminderMinutes','reminderRetryMinutes','autoPopulateCooldownMinutes']){
   const input=read(key),range=panel.querySelector(`[data-command-slider="${key}"]`),output=panel.querySelector(`[data-command-duration="${key}"]`),note=panel.querySelector(`[data-command-slider-note="${key}"]`),n=input.value===''?0:Number(input.value),valid=Number.isInteger(n)&&n>=0;
@@ -210,7 +253,7 @@ function refreshCommandDelivery(){
   }
   const position=valid?Math.max(Number(range.min),Math.min(Number(range.max),n)):Number(range.min);
   range.value=String(position);range.style.setProperty('--slider-fill',(Number(range.max)>Number(range.min)?100*(position-Number(range.min))/(Number(range.max)-Number(range.min)):0)+'%');
-  const disabled=editorIsScheduled()||(key==='reminderMinutes'&&read('autoPopulateOnZone').checked)||(key==='reminderRetryMinutes'&&retryDisabled);
+  const disabled=!ordinary||(key==='reminderMinutes'&&read('autoPopulateOnZone').checked)||(key==='reminderRetryMinutes'&&retryDisabled);
   input.disabled=disabled;range.disabled=disabled;range.closest('.minute-slider').classList.toggle('is-disabled',disabled);
   const text=valid?(n===0?(key==='autoPopulateCooldownMinutes'?'Enter positive minutes':'Off'):model.formatRepeatInterval(n)):'Enter whole minutes';output.textContent=text;
   range.setAttribute('aria-valuetext',position===0?'Off':model.formatRepeatInterval(position));
@@ -222,7 +265,7 @@ function refreshCommandDelivery(){
 function readCommandDelivery(panel){
  const read=key=>panel.querySelector(`[data-command-option="${key}"]`),sound=read('populateSound').value.trim().toUpperCase()||'DUEL_START',out={populateSound:sound,openStatusPanelOnRun:read('openStatusPanelOnRun').checked};
  if(!/^[A-Z0-9_]{1,200}$/.test(sound))throw Error('Notify Sound: use an ESO sound key or NONE.');
- if(panel.querySelector('[data-field=settingsRunAt]').value==='SCHEDULED')return out;
+ if(!['ON_DEMAND','STARTUP'].includes(panel.querySelector('[data-field=settingsRunAt]').value))return out;
  const zone=read('autoPopulateOnZone').checked,repeat=read('reminderMinutes').value===''||Number(read('reminderMinutes').value)===0?null:Number(read('reminderMinutes').value),retry=Number(read('reminderRetryMinutes').value||0),cooldown=Number(read('autoPopulateCooldownMinutes').value);
  if(!zone&&repeat!==null&&(!Number.isInteger(repeat)||repeat<1||repeat>5256000))throw Error('Repeat Frequency must be a positive whole number, or blank/0 to turn it off.');
  if(!zone&&repeat&&(!Number.isInteger(retry)||retry<0||retry>5256000))throw Error('Retry Delay must be zero or a positive whole number.');
@@ -395,6 +438,12 @@ function render() {
   if (currentView === "transfer") renderTransfer();
 }
 function sidebarEventSummary(event){
+ if(event.schedule?.mode==='REMINDER'){
+  try{
+   const next=model.nextScheduleOccurrence(event.schedule,Math.floor(Date.now()/1000));
+   return next===null?'No upcoming reminder':'Recurring · next '+recurringClock(event.schedule,next);
+  }catch{return 'Check reminder settings';}
+ }
  if(event.settings.runAt!=='SCHEDULED')return event.settings.runAt==='STARTUP'?'On Startup':'On Demand';
  try{
   const schedule={...event.schedule,timeZone:account().guildSchedulingTimeZones?.[model.guildKey(account().guildSchedulingTimeZones,guild)]||account().schedulingTimeZone||event.schedule.timeZone||'ET'};
@@ -491,44 +540,56 @@ function variantChoices(schedule,current){
 function showField(root,key,show){const field=root.querySelector(`[data-field="${key}"]`);if(field)field.closest('label').hidden=!show;}
 function refreshEventRelevance(){
  const panel=document.querySelector('#detail>.panel.event-settings');if(!panel)return;
- const scheduled=panel.querySelector('[data-field=settingsRunAt]').value==='SCHEDULED';
+ const runAt=panel.querySelector('[data-field=settingsRunAt]').value,scheduled=runAt==='SCHEDULED',reminder=runAt==='REMINDER',timeline=scheduled||reminder;
+ const stored=selectedEvent()?.settings.schedule;
+ const compact=reminder&&(!stored||stored.mode!=='REMINDER'||!!model.compactReminderState(stored));
+ const variantMode=scheduled||(reminder&&!compact);
  refreshCommandDelivery();
- const title=document.querySelector('#message-library-title');if(title)title.innerHTML='Message library'+' <span class="badge">'+eventMessages(selectedEvent()).length+(scheduled?' VARIANTS':' MESSAGES')+'</span>';
- const help=document.querySelector('#message-library-help');if(help)help.textContent=scheduled?'Drag and drop to reorder messages. Names are not sent in chat. Order is for display; eligible messages are selected at random.':'Edit the templates used by this command and guild. Choose which are eligible in Message pool above. Drag and drop changes display order, not selection order.';
- panel.querySelector('.eyebrow').textContent=scheduled?'EVENT SETTINGS':'COMMAND SETTINGS';
+ const title=document.querySelector('#message-library-title');if(title)title.innerHTML='Message library'+' <span class="badge">'+eventMessages(selectedEvent()).length+(variantMode?' VARIANTS':' MESSAGES')+'</span>';
+ const help=document.querySelector('#message-library-help');if(help)help.textContent=variantMode?'Drag and drop to reorder messages. Names are not sent in chat. Order is for display; eligible messages are selected at random.':'Edit the templates used by this command and guild. Choose which are eligible in Message pool above. Drag and drop changes display order, not selection order.';
+ panel.querySelector('.eyebrow').textContent=scheduled?'EVENT SETTINGS':reminder?'RECURRING REMINDER':'COMMAND SETTINGS';
  const nameLabel=panel.querySelector('[data-field=commandName]').closest('label'),caption=nameLabel.querySelector('.field-caption');
  if(caption)caption.firstChild.textContent='Display name';else if(nameLabel.firstChild?.nodeType===Node.TEXT_NODE)nameLabel.firstChild.textContent='Display name';
- panel.querySelector('#save-event').textContent=scheduled?'Apply event settings':'Apply command settings';
- const modeBadge=panel.querySelector('.heading>.badge');if(modeBadge)modeBadge.textContent=scheduled?('PERIOD TIMELINE'):(panel.querySelector('[data-field=settingsRunAt]').value==='STARTUP'?'STARTUP':'ON DEMAND');
+ panel.querySelector('#save-event').textContent=scheduled?'Apply event settings':reminder?'Apply recurring reminder':'Apply command settings';
+ const modeBadge=panel.querySelector('.heading>.badge');if(modeBadge)modeBadge.textContent=scheduled?('PERIOD TIMELINE'):reminder?'STANDALONE REMINDER':(runAt==='STARTUP'?'STARTUP':'ON DEMAND');
  document.querySelectorAll('.message [data-insert-token]').forEach(menu=>{menu.innerHTML='<option value="">Insert substitution...</option>'+opts(insertableTokens(selectedEvent().schedule));});
- for(const key of ['eventDate','eventTime','eventDurationMinutes','recurrence','eventEnabled'])showField(panel,key,scheduled);
- panel.querySelector('#next-occurrence').closest('label').hidden=!scheduled;
- panel.querySelector('#schedule-timezone').closest('label').hidden=!scheduled;
- for(const id of ['reminder-timeline','important-times','event-clock-options','event-schedule-help','migration-panel']){const el=document.getElementById(id);if(el)el.hidden=!scheduled;}
- document.querySelector('#ordinary-message-pool').hidden=scheduled;
+ const timelineEditor=timeline&&!compact,hideId=(id,hidden)=>{const el=document.getElementById(id);if(el)el.hidden=hidden;};
+ hideId('reminder-timeline',!timelineEditor);
+ hideId('important-times',!scheduled);
+ hideId('event-clock-options',!scheduled);
+ hideId('migration-panel',!scheduled);
+ for(const key of ['eventDate','eventTime','recurrence','eventEnabled'])showField(panel,key,timelineEditor);
+ showField(panel,'eventDurationMinutes',scheduled);
+ panel.querySelector('#next-occurrence').closest('label').hidden=!timelineEditor;
+ panel.querySelector('#schedule-timezone').closest('label').hidden=!timeline;
+ document.querySelector('#recurring-settings').hidden=!compact;
+ document.querySelector('#ordinary-message-pool').hidden=!((!timeline)||compact);
  const recurrence=panel.querySelector('[data-field=recurrence]').value;
- const repeating=scheduled&&recurrence!=='NONE';
+ const repeating=timeline&&recurrence!=='NONE';
  document.querySelector('#monthly-weekday-rule').hidden=!scheduled||recurrence!=='MONTHLY_WEEKDAY';
  const monthlyWeek=panel.querySelector('[data-field=monthlyWeek]'),monthlyDay=panel.querySelector('[data-field=monthlyWeekday]');
- document.querySelector('#monthly-weekday-help').textContent=monthlyWeek.value==='LAST'?'Last '+monthlyDay.selectedOptions[0].textContent+' of each selected month, including months with four or five occurrences.':monthlyWeek.value==='5'?'Fifth '+monthlyDay.selectedOptions[0].textContent+' only; months without a fifth occurrence are skipped.':'The '+monthlyWeek.selectedOptions[0].textContent.toLowerCase()+' '+monthlyDay.selectedOptions[0].textContent+' of each selected month. Event Date anchors the first eligible month.';
- const faction=repeating&&panel.querySelector('[data-field=specialPattern]').value==='FACTION_ROTATION';
- showField(panel,'recurrenceInterval',repeating);showField(panel,'specialPattern',repeating);
+ if(scheduled&&recurrence==='MONTHLY_WEEKDAY')document.querySelector('#monthly-weekday-help').textContent=monthlyWeek.value==='LAST'?'Last '+monthlyDay.selectedOptions[0].textContent+' of each selected month, including months with four or five occurrences.':monthlyWeek.value==='5'?'Fifth '+monthlyDay.selectedOptions[0].textContent+' only; months without a fifth occurrence are skipped.':'The '+monthlyWeek.selectedOptions[0].textContent.toLowerCase()+' '+monthlyDay.selectedOptions[0].textContent+' of each selected month. Event Date anchors the first eligible month.';
+ const faction=repeating&&scheduled&&panel.querySelector('[data-field=specialPattern]').value==='FACTION_ROTATION';
+ showField(panel,'recurrenceInterval',repeating);showField(panel,'specialPattern',repeating&&scheduled);
  showField(panel,'rotationWeeks',faction);showField(panel,'rotationFactions',faction);
- const pattern=repeating?panel.querySelector('[data-field=specialPattern]').value:'NONE';
+ const pattern=repeating&&scheduled?panel.querySelector('[data-field=specialPattern]').value:'NONE';
  const monthLabels=document.querySelector('#month-final-labels');monthLabels.hidden=pattern!=='MONTH_FINAL';if(pattern==='MONTH_FINAL')monthLabels.open=true;
  const rotationSettings=document.querySelector('#event-rotation-settings');rotationSettings.hidden=pattern!=='EVENT_ROTATION';if(pattern==='EVENT_ROTATION')rotationSettings.open=true;
  document.querySelector('#rotation-occurrences').hidden=!scheduled||!['EVENT_ROTATION','FACTION_ROTATION'].includes(pattern)&&!Object.keys(selectedEvent().schedule.occurrenceExceptions||{}).length;
- document.querySelectorAll('.message [data-field=variant]').forEach(field=>{const value=field.value;field.closest('label').hidden=pattern==='NONE';field.innerHTML=opts(variantChoices({...currentEventDraft(),specialPattern:pattern},value),value);});
+ document.querySelectorAll('.message [data-field=variant]').forEach(field=>{const value=field.value;field.closest('label').hidden=pattern==='NONE'||compact;field.innerHTML=opts(variantChoices({...currentEventDraft(),specialPattern:pattern},value),value);});
  updateMessageDisplayLabels();document.querySelectorAll('#detail .message').forEach(card=>card._refreshMessageDirty?.());
 
- const weekday=scheduled&&['DAILY','WEEKLY','BIWEEKLY'].includes(recurrence);
+ const weekday=timelineEditor&&['DAILY','WEEKLY','BIWEEKLY'].includes(recurrence);
  document.querySelector('#weekday-options').hidden=!weekday;
  const enabled=document.querySelector('#use-event-weekdays').checked;
  document.querySelector('#event-weekday-choices').hidden=!enabled;
  const count=panel.querySelectorAll('[data-weekday]:checked').length;
  const date=panel.querySelector('[data-field=eventDate]').value;
  const weekdayName=/^\d{4}-\d{2}-\d{2}$/.test(date)?new Date(date+'T12:00:00Z').toLocaleDateString(undefined,{weekday:'long',timeZone:'UTC'}):'the event date';
- document.querySelector('#weekday-explanation').textContent='Leave this off for an event that always happens on the weekday in Event Date (for example, a Saturday raffle). Turn it on only if the event itself happens on other or multiple weekdays, such as Tuesday AND Thursday. This does not restrict reminder days. '+(enabled?(count===0?'No override days selected; the event date determines the weekday.':count===7?'All seven selected: an event occurs every day in each eligible period.':count+' event day(s) selected in each eligible period.'):(recurrence==='DAILY'?'Default: the daily recurrence determines event dates.':'Default: follow '+weekdayName+' from the event date.'));
+ const weekdayLead=reminder?'Leave this off for a reminder that always happens on the weekday in Reminder date (for example, a Saturday raffle). Turn it on only if it happens on other or multiple weekdays, such as Tuesday AND Thursday. ':'Leave this off for an event that always happens on the weekday in Event Date (for example, a Saturday raffle). Turn it on only if the event itself happens on other or multiple weekdays, such as Tuesday AND Thursday. This does not restrict reminder days. ';
+ document.querySelector('#weekday-explanation').textContent=weekdayLead+(enabled?(count===0?'No override days selected; the date determines the weekday.':count===7?'All seven selected: an occurrence happens every day in each eligible period.':count+(reminder?' day(s) selected in each eligible period.':' event day(s) selected in each eligible period.')):(recurrence==='DAILY'?'Default: the daily recurrence determines occurrence dates.':'Default: follow '+weekdayName+' from the date field.'));
+ refreshModeLabels();
+ if(compact)document.querySelector('#recurring-settings')._refreshRecurring?.();
 }
 function activityEditorRow(activity){
  const row=document.createElement('div');row.className='rotation-activity';row.dataset.activityId=activity.id;
@@ -670,7 +731,7 @@ function reminderFields(card){
 function reminderFieldError(card,value=reminderFields(card)){
  if(value._periodError)return value._periodError;
  const schedule=currentEventDraft(),at=projectedNext(schedule)??model.scheduleEventUtc(schedule),start=model.resolveReminderAnchor(schedule,at,value.start),stop=model.resolveReminderAnchor(schedule,at,value.finish);
- if(!card.querySelector('[data-period-after-start]')?.checked&&start>at)return 'Period Starts must be on or before the event. Enable promotion after event starts for an underway reminder.';
+ if(document.querySelector('[data-field=settingsRunAt]')?.value!=='REMINDER'&&!card.querySelector('[data-period-after-start]')?.checked&&start>at)return 'Period Starts must be on or before the event. Enable promotion after event starts for an underway reminder.';
  if((!value.once||value.onceUntilFinish)&&stop<start)return 'Period Stops must be on or after Period Starts.';
  if((!value.once||value.onceUntilFinish)&&stop===start)return 'A repeating period needs a stop after its start. Use Send once for a single announcement.';
 
@@ -730,13 +791,14 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
     rows = model.orderedReminderRows(s,projectedNext(s)??model.scheduleEventUtc(s));
   const monthlyRule=model.monthlyWeekdayRule(s);let monthlyRulePinned=s.monthlyWeek!==undefined||s.monthlyWeekday!==undefined;
   $("#detail").innerHTML =
-    `<section class="panel event-settings"><div class="heading"><div><p class="eyebrow">EVENT SETTINGS</p><h2>${esc(model.commandDisplayName(e.command))}</h2></div><span class="badge">${"PERIOD TIMELINE"}</span></div><div class="grid"><div class="command-name-row">${input("Display name", "commandName", model.commandDisplayName(e.command))}${input("Slash-command name", "slashCommandName",model.sanitizeCommandName(e.command.name))}</div>${input("Event Date", "eventDate", s.eventDate || "", "date")}${input("Event Start Time", "eventTime", s.eventTime || "08:00 PM")}<label data-help="The next actual event occurrence, calculated live from the current unsaved date, clock, recurrence, interval and weekday controls.">Next Event Occurrence <span class="readonly-tag">Read only</span><input id="next-occurrence" readonly aria-live="polite"></label>${schedulingSlider("eventDurationMinutes",s.eventDurationMinutes)}<label title="Read only here. Change Guild timezone in the toolbar above; all event clocks use that timezone.">Scheduling timezone (guild) <span class="readonly-tag">Read only</span><input id="schedule-timezone" value="${esc(guildZone())}" readonly aria-description="Change Guild timezone in the toolbar above."><small class="help">Change using Guild timezone in the toolbar.</small></label>${select("Output channel", "outputChannel", account().chatChannels?.[e.commandId]?.[model.guildKey(account().chatChannels?.[e.commandId],guild)] || "Guild", ["Guild", "Officer", "Zone", "Group"])}${check("Share cooldowns between Guild and Officer chat", "shareGuildOfficerCooldowns", e.settings.shareGuildOfficerCooldowns!==false)}${check("Use condensed dates and times", "condensedDateTime", e.settings.condensedDateTime!==false)}${select(
+    `<section class="panel event-settings"><div class="heading"><div><p class="eyebrow">EVENT SETTINGS</p><h2>${esc(model.commandDisplayName(e.command))}</h2></div><span class="badge">${"PERIOD TIMELINE"}</span></div><div class="grid"><div class="command-name-row">${input("Display name", "commandName", model.commandDisplayName(e.command))}${input("Slash-command name", "slashCommandName",model.sanitizeCommandName(e.command.name))}</div>${input("Event Date", "eventDate", s.mode === "REMINDER" ? (s.startDate || "") : (s.eventDate || ""), "date")}${input("Event Start Time", "eventTime", s.mode === "REMINDER" ? (s.startTime || "08:00 PM") : (s.eventTime || "08:00 PM"))}<label data-help="The next actual event occurrence, calculated live from the current unsaved date, clock, recurrence, interval and weekday controls.">Next Event Occurrence <span class="readonly-tag">Read only</span><input id="next-occurrence" readonly aria-live="polite"></label>${schedulingSlider("eventDurationMinutes",s.eventDurationMinutes)}<label title="Read only here. Change Guild timezone in the toolbar above; all event clocks use that timezone.">Scheduling timezone (guild) <span class="readonly-tag">Read only</span><input id="schedule-timezone" value="${esc(guildZone())}" readonly aria-description="Change Guild timezone in the toolbar above."><small class="help">Change using Guild timezone in the toolbar.</small></label>${select("Output channel", "outputChannel", account().chatChannels?.[e.commandId]?.[model.guildKey(account().chatChannels?.[e.commandId],guild)] || "Guild", ["Guild", "Officer", "Zone", "Group"])}${check("Share cooldowns between Guild and Officer chat", "shareGuildOfficerCooldowns", e.settings.shareGuildOfficerCooldowns!==false)}${check("Use condensed dates and times", "condensedDateTime", e.settings.condensedDateTime!==false)}${select(
       "Run at",
       "settingsRunAt",
-      pendingRunAt || e.settings.runAt || "ON_DEMAND",
+      pendingRunAt || (s.mode === "REMINDER" ? "REMINDER" : (e.settings.runAt || "ON_DEMAND")),
       [
         ["ON_DEMAND", "On demand"],
         ["STARTUP", "Startup"],
+        ["REMINDER", "Recurring (no event)"],
         ["SCHEDULED", "Scheduled"],
       ],
     )}${select("Recurrence", "recurrence", s.recurrence || "NONE", [["NONE","Does not repeat"],["DAILY","Daily"],["WEEKLY","Weekly"],["BIWEEKLY","Every other week"],["MONTHLY_DATE","Monthly on the same date"],["MONTHLY_WEEKDAY","Monthly on weekday"]])}<div id="monthly-weekday-rule" class="monthly-weekday-rule">${select("Monthly on","monthlyWeek",monthlyRule.monthlyWeek??1,[[1,"First"],[2,"Second"],[3,"Third"],[4,"Fourth"],[5,"Fifth"],["LAST","Last"]])}${select("Weekday","monthlyWeekday",monthlyRule.monthlyWeekday??1,[[1,"Sunday"],[2,"Monday"],[3,"Tuesday"],[4,"Wednesday"],[5,"Thursday"],[6,"Friday"],[7,"Saturday"]])}<p id="monthly-weekday-help" class="help"></p></div>${select("Special pattern", "specialPattern", s.specialPattern || "NONE", [["NONE","None"],["MONTH_FINAL","Last event of month"],["FACTION_ROTATION","Faction rotation"],["EVENT_ROTATION","Rotating event"]])}${schedulingSlider("recurrenceInterval",s.recurrenceInterval,s.recurrence)}${input("Rotation weeks per faction", "rotationWeeks", s.rotationWeeks || 4, "number")}${input("Faction order (comma separated)", "rotationFactions", vals(s.rotationFactions).join(", ") || "AD, EP, DC")}${select(
@@ -747,7 +809,7 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
         ["FIRST", "First occurrence"],
         ["SECOND", "Second occurrence"],
       ],
-    )}</div>${commandDeliveryMarkup(e)}<details id="month-final-labels" open><summary>Last event of month labels</summary><p class="help">Optional names for the regular and last scheduled occurrence of each month. These describe the occurrence; message pools and recurrence stay unchanged.</p><div class="grid two">${input("Regular event label","regularEventLabel",s.regularEventLabel||"")}${input("Last event of month label","monthFinalEventLabel",s.monthFinalEventLabel||"")}</div></details><details id="event-rotation-settings" open><summary>Rotating event</summary><p class="help">The Event Date anchors the first activity. Names follow this order and repeat automatically, including while you are offline. Use <code>%eventactivity%</code> in messages for the selected name.</p>${input("Occurrences per activity","rotationEvery",s.rotationEvery||1,"number")}<div id="rotation-activities"></div><button id="add-activity" type="button">+ Add activity</button><p class="help">Upcoming selections update as you edit. Apply event settings to save these changes.</p></details><details id="weekday-options" ${vals(s.weekdays).some(Boolean)?'open':''}><summary>Event happens on multiple weekdays (advanced)</summary><label class="check"><input id="use-event-weekdays" type="checkbox" ${vals(s.weekdays).some(Boolean)?'checked':''}>Choose event weekdays instead of following Event Date</label><p class="help" id="weekday-explanation"></p><div class="actions weekdays" id="event-weekday-choices">${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, i) => `<label class="check"><input type="checkbox" data-weekday="${i + 1}" ${s.weekdays?.[i + 1] ? "checked" : ""}>${d.slice(0, 3)}</label>`).join("")}</div></details><div class="actions" style="margin-top:18px">${check("Enabled", "eventEnabled", s.enabled!==false&&!s.paused)}<button id="save-event" class="gold">Apply event settings</button></div></section><section class="panel" id="rotation-occurrences"></section><section class="panel" id="reminder-timeline"><div class="heading"><h2>Period Timeline</h2><button id="add-row" class="gold">+ Add period</button></div><p class="help">Periods are automatically ordered by start time when applied. Windows cannot overlap within this event; one may finish exactly when the next starts.</p><div id="timeline-conflicts" class="timeline-conflicts" role="alert"></div><div id="rows">${rows.map((r, i) => `<article class="reminder ${r.once ? "milestone" : ""}" data-row="${esc(r.id)}"><div class="heading"><h3>${i + 1}. ${esc(r.label || "Period")}</h3>${reminderBadge(r)}</div><p class="effective-reminder-time" data-effective-times></p><p class="reminder-overlap-warning" data-overlap-warning hidden></p><div class="grid">${input("Period Label", "label", r.label || "")}${select("Period Status","rowState",stateOf(r),[["ENABLED","Enabled"],["PAUSED","Paused"],["DISABLED","Disabled"]])}${schedulingSlider("intervalMinutes",r.intervalMinutes ?? 60)}${input("Late allowance (minutes)", "lateMinutes", r.lateMinutes ?? 5, "number")}</div><div class="period-calendar-row"><section class="period-calendar"><h3>Period Starts</h3><div class="period-calendar-fields">${anchorMarkup(r.start, "start", s)}</div></section><section class="period-calendar" data-finish-window><h3>Period Stops</h3><div class="period-calendar-fields">${anchorMarkup(r.finish || r.start, "finish", s)}</div></section></div><div class="actions period-behavior-controls">${check("Send once", "once", r.once)}${check("Time-sensitive", "timeSensitive", r.timeSensitive)}<label class="check" data-help="Allow this period to begin after the event starts, for underway reminders. The event duration still limits delivery."><input type="checkbox" data-period-after-start ${model.resolveReminderAnchor(s,projectedNext(s)??model.scheduleEventUtc(s),r.start)>(projectedNext(s)??model.scheduleEventUtc(s))?'checked':''}>Allow promotion after event starts</label>${check("Allow this announcement anytime within its window", "onceUntilFinish", r.onceUntilFinish)}</div>${dailyLimitMarkup(r,s)}${availabilityMarkup(r,s.timeZone)}<details class="row-advanced"><summary>Advanced event-end exception</summary>${check("Allow a closing announcement after the event ends","allowAfterEventEnd",r.allowAfterEventEnd)}</details><p class="help">${messages.length ? "Choose at least one message from below." : "Create at least one message for selection in your message library."}</p><div class="pool">${messages.map((m, j) => `<label class="check" title="${esc(m.text)}"><input type="checkbox" data-message="${esc(m.id)}" ${vals(r.messageIds).includes(m.id) ? "checked" : ""}><span data-pool-message-label="${esc(m.id)}">${esc(model.messageDisplayName(m,j))}: ${esc(m.text)}</span></label>`).join("") || ''}</div><div class="actions"><button data-action="save">Apply period</button><button data-action="preview">Preview here</button><button data-action="remove" class="danger">Remove</button></div></article>`).join("") || '<div class="empty">No periods yet.</div>'}</div></section><section class="panel" id="important-times"><div class="heading"><h2>Important times</h2><button id="add-mark">+ Add important time</button></div><p class="help">Name an important moment, such as doors opening or ticket sales closing, and reference it in message substitutions.</p><details class="important-time-guide" id="important-time-guide"><summary>How to use important times</summary><ol><li>Add a key such as <code>tickets</code>, with a label such as Ticket sales close.</li><li>Choose the date and server time for that moment, then click <strong>Apply</strong>.</li><li>Set period boundaries with their calendars and server-time pickers.</li><li>In messages, use <code>%eventwhen:tickets%</code>, <code>%eventtime:tickets%</code>, <code>%eventdate:tickets%</code> or <code>%eventcountdown:tickets%</code>. The key after the colon must match the key you created.</li></ol><p class="help">For an 8 PM event, choose 7 PM on that event day for tickets closing an hour earlier. The saved relationship follows each recurring event automatically.</p></details>${Object.entries(
+    )}</div>${commandDeliveryMarkup(e)}${compactReminderMarkup(e)}<details id="month-final-labels" open><summary>Last event of month labels</summary><p class="help">Optional names for the regular and last scheduled occurrence of each month. These describe the occurrence; message pools and recurrence stay unchanged.</p><div class="grid two">${input("Regular event label","regularEventLabel",s.regularEventLabel||"")}${input("Last event of month label","monthFinalEventLabel",s.monthFinalEventLabel||"")}</div></details><details id="event-rotation-settings" open><summary>Rotating event</summary><p class="help">The Event Date anchors the first activity. Names follow this order and repeat automatically, including while you are offline. Use <code>%eventactivity%</code> in messages for the selected name.</p>${input("Occurrences per activity","rotationEvery",s.rotationEvery||1,"number")}<div id="rotation-activities"></div><button id="add-activity" type="button">+ Add activity</button><p class="help">Upcoming selections update as you edit. Apply event settings to save these changes.</p></details><details id="weekday-options" ${vals(s.weekdays).some(Boolean)?'open':''}><summary>Event happens on multiple weekdays (advanced)</summary><label class="check"><input id="use-event-weekdays" type="checkbox" ${vals(s.weekdays).some(Boolean)?'checked':''}>Choose event weekdays instead of following Event Date</label><p class="help" id="weekday-explanation"></p><div class="actions weekdays" id="event-weekday-choices">${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, i) => `<label class="check"><input type="checkbox" data-weekday="${i + 1}" ${s.weekdays?.[i + 1] ? "checked" : ""}>${d.slice(0, 3)}</label>`).join("")}</div></details><div class="actions" style="margin-top:18px">${check("Enabled", "eventEnabled", s.enabled!==false&&!s.paused)}<button id="save-event" class="gold">Apply event settings</button></div></section><section class="panel" id="rotation-occurrences"></section><section class="panel" id="reminder-timeline"><div class="heading"><h2>Period Timeline</h2><button id="add-row" class="gold">+ Add period</button></div><p class="help">Periods are automatically ordered by start time when applied. Windows cannot overlap within this event; one may finish exactly when the next starts.</p><div id="timeline-conflicts" class="timeline-conflicts" role="alert"></div><div id="rows">${rows.map((r, i) => `<article class="reminder ${r.once ? "milestone" : ""}" data-row="${esc(r.id)}"><div class="heading"><h3>${i + 1}. ${esc(r.label || "Period")}</h3>${reminderBadge(r)}</div><p class="effective-reminder-time" data-effective-times></p><p class="reminder-overlap-warning" data-overlap-warning hidden></p><div class="grid">${input("Period Label", "label", r.label || "")}${select("Period Status","rowState",stateOf(r),[["ENABLED","Enabled"],["PAUSED","Paused"],["DISABLED","Disabled"]])}${schedulingSlider("intervalMinutes",r.intervalMinutes ?? 60)}${input("Late allowance (minutes)", "lateMinutes", r.lateMinutes ?? 5, "number")}</div><div class="period-calendar-row"><section class="period-calendar"><h3>Period Starts</h3><div class="period-calendar-fields">${anchorMarkup(r.start, "start", s)}</div></section><section class="period-calendar" data-finish-window><h3>Period Stops</h3><div class="period-calendar-fields">${anchorMarkup(r.finish || r.start, "finish", s)}</div></section></div><div class="actions period-behavior-controls">${check("Send once", "once", r.once)}${check("Time-sensitive", "timeSensitive", r.timeSensitive)}<label class="check" data-help="Allow this period to begin after the event starts, for underway reminders. The event duration still limits delivery."><input type="checkbox" data-period-after-start ${model.resolveReminderAnchor(s,projectedNext(s)??model.scheduleEventUtc(s),r.start)>(projectedNext(s)??model.scheduleEventUtc(s))?'checked':''}>Allow promotion after event starts</label>${check("Allow this announcement anytime within its window", "onceUntilFinish", r.onceUntilFinish)}</div>${dailyLimitMarkup(r,s)}${availabilityMarkup(r,s.timeZone)}<details class="row-advanced"><summary>Advanced event-end exception</summary>${check("Allow a closing announcement after the event ends","allowAfterEventEnd",r.allowAfterEventEnd)}</details><p class="help">${messages.length ? "Choose at least one message from below." : "Create at least one message for selection in your message library."}</p><div class="pool">${messages.map((m, j) => `<label class="check" title="${esc(m.text)}"><input type="checkbox" data-message="${esc(m.id)}" ${vals(r.messageIds).includes(m.id) ? "checked" : ""}><span data-pool-message-label="${esc(m.id)}">${esc(model.messageDisplayName(m,j))}: ${esc(m.text)}</span></label>`).join("") || ''}</div><div class="actions"><button data-action="save">Apply period</button><button data-action="preview">Preview here</button><button data-action="remove" class="danger">Remove</button></div></article>`).join("") || '<div class="empty">No periods yet.</div>'}</div></section><section class="panel" id="important-times"><div class="heading"><h2>Important times</h2><button id="add-mark">+ Add important time</button></div><p class="help">Name an important moment, such as doors opening or ticket sales closing, and reference it in message substitutions.</p><details class="important-time-guide" id="important-time-guide"><summary>How to use important times</summary><ol><li>Add a key such as <code>tickets</code>, with a label such as Ticket sales close.</li><li>Choose the date and server time for that moment, then click <strong>Apply</strong>.</li><li>Set period boundaries with their calendars and server-time pickers.</li><li>In messages, use <code>%eventwhen:tickets%</code>, <code>%eventtime:tickets%</code>, <code>%eventdate:tickets%</code> or <code>%eventcountdown:tickets%</code>. The key after the colon must match the key you created.</li></ol><p class="help">For an 8 PM event, choose 7 PM on that event day for tickets closing an hour earlier. The saved relationship follows each recurring event automatically.</p></details>${Object.entries(
       s.importantTimes || {},
     )
       .map(
@@ -765,6 +827,7 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
   }
   for(const key of ['regularEventLabel','monthFinalEventLabel'])document.querySelector('[data-field='+key+']').maxLength=80;
   renderOrdinaryMessagePool(e);
+  bindCompactReminder(e);
   function refreshOverlapWarning(){
     const note=document.querySelector('#timeline-conflicts'),cards=[...document.querySelectorAll('#rows .reminder')],byId=new Map(cards.map(card=>[card.dataset.row,card]));
     cards.forEach(card=>{card.classList.remove('has-overlap');card.querySelector('[data-overlap-warning]').hidden=true;card.removeAttribute('aria-describedby');});
@@ -862,38 +925,46 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
     const p = $("#detail>.panel");
     slashInput.value=model.sanitizeCommandName(slashInput.value);
     let identity;try{identity=model.validateCommandIdentity({name:slashInput.value,displayName:displayInput.value},vals(account().commands),e.commandId);}catch(error){status(error.message,true);return;}
-
     let delivery;try{delivery=readCommandDelivery(p);}catch(error){status(error.message,true);return;}
-    if(p.querySelector('[data-field=settingsRunAt]').value!=='SCHEDULED'){
+    const runAt=p.querySelector('[data-field=settingsRunAt]').value;
+    const applyCommon=()=>{
       Object.assign(e.command,identity);
       account().chatChannels??={};account().chatChannels[e.commandId]??={};account().chatChannels[e.commandId][model.guildKey(account().chatChannels[e.commandId],guild)]=p.querySelector('[data-field=outputChannel]').value;
       e.settings.shareGuildOfficerCooldowns=p.querySelector('[data-field=shareGuildOfficerCooldowns]').checked;
       e.settings.condensedDateTime=p.querySelector('[data-field=condensedDateTime]').checked;
-      e.settings.runAt=p.querySelector('[data-field=settingsRunAt]').value;Object.assign(e.settings,delivery);if(delivery.reminderMinutes===null)delete e.settings.reminderMinutes;
+      Object.assign(e.settings,delivery);if(delivery.reminderMinutes===null)delete e.settings.reminderMinutes;
+    };
+    if(runAt!=='SCHEDULED'&&runAt!=='REMINDER'){
+      applyCommon();e.settings.runAt=runAt;changed();renderList();return;
+    }
+    if(runAt==='REMINDER'&&!document.querySelector('#recurring-settings').hidden){
+      let draft;try{draft=compactReminderDraft();}catch(error){status(error.message,true);return;}
+      const boxes=[...document.querySelectorAll('#ordinary-message-pool [data-ordinary-message]')],checked=boxes.filter(x=>x.checked).map(x=>x.dataset.ordinaryMessage);
+      if(!boxes.length){status('Add a message to the library before creating a recurring reminder.',true);return;}
+      if(!checked.length){status('Choose at least one message in Message pool for this recurring reminder.',true);return;}
+      const existing=model.compactReminderState(s),base=existing&&s?.mode==='REMINDER'?s:null;
+      let schedule;try{schedule=model.compactReminderSchedule({...draft,timeZone:guildZone(),messageIds:checked,id:existing?.id||crypto.randomUUID(),label:existing?.label||'Recurring reminder',startDate:existing?.startDate,base});requireValidTimeline(schedule);}catch(error){status(error.message,true);return;}
+      applyCommon();e.settings.runAt='SCHEDULED';e.settings.schedule=schedule;
       changed();renderList();return;
     }
     if([...p.querySelectorAll("input[data-field]")].some(el=>!el.checkValidity())){p.querySelectorAll("input[data-field]").forEach(el=>el.reportValidity());status("Use valid clocks and whole numbers within their allowed ranges.",true);return;}
-    const v = fields(p);
-    const rotationDraft=currentEventDraft();v.rotationFactions=rotationDraft.rotationFactions;if(rotationDraft.rotationEvents)v.rotationEvents=rotationDraft.rotationEvents;
-    if (
-      v.settingsRunAt === "SCHEDULED" &&
-      (!/^\d{4}-\d{2}-\d{2}$/.test(v.eventDate) ||
-        !/^\d{1,2}:\d{2}\s?(AM|PM)$/i.test(v.eventTime))
-    ) {
-      status("Use an event date and a clock such as 08:00 PM.", true);
+    const v = fields(p), reminderTimeline=runAt==='REMINDER';
+    const rotationDraft=currentEventDraft();v.rotationFactions=rotationDraft.rotationFactions;if(rotationDraft.rotationEvents)v.rotationEvents=rotationDraft.rotationEvents;v.weekdays=currentEventDraft().weekdays;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(v.eventDate)||!/^\d{1,2}:\d{2}\s?(AM|PM)$/i.test(v.eventTime)){
+      status(reminderTimeline?'Use a reminder date and a clock such as 08:00 PM.':'Use an event date and a clock such as 08:00 PM.',true);
       return;
     }
-    const candidate = { ...clone(s), timelineVersion:1, mode:"EVENT", reminders:s.reminders||{}, importantTimes:s.importantTimes||{}, ...v, timeZone: guildZone() };
-    candidate.weekdays=currentEventDraft().weekdays;
-    if(candidate.specialPattern==='EVENT_ROTATION'){const ids=new Set(vals(candidate.rotationEvents).map(a=>a.id));candidate.messageVariants=clone(s.messageVariants||{});for(const [id,variant] of Object.entries(candidate.messageVariants))if(variant!=='ALL'&&!ids.has(variant))candidate.messageVariants[id]='ALL';v.messageVariants=candidate.messageVariants;}
-    delete candidate.commandName;delete candidate.slashCommandName;
-    delete candidate.outputChannel;
-    delete candidate.settingsRunAt;
-    delete candidate.condensedDateTime;
-    delete candidate.shareGuildOfficerCooldowns;
+    const candidate={...clone(s),timelineVersion:1,mode:reminderTimeline?'REMINDER':'EVENT',reminders:s.reminders||{},importantTimes:s.importantTimes||{},...v,timeZone:guildZone()};
+    if(!reminderTimeline&&candidate.specialPattern==='EVENT_ROTATION'){const ids=new Set(vals(candidate.rotationEvents).map(a=>a.id));candidate.messageVariants=clone(s.messageVariants||{});for(const [id,variant] of Object.entries(candidate.messageVariants))if(variant!=='ALL'&&!ids.has(variant))candidate.messageVariants[id]='ALL';v.messageVariants=candidate.messageVariants;}
+    if(reminderTimeline){
+      candidate.startDate=v.eventDate;candidate.startTime=v.eventTime;
+      delete candidate.eventDate;delete candidate.eventTime;delete candidate.eventDurationMinutes;
+      candidate.specialPattern='NONE';
+      for(const key of ['rotationEvents','rotationEvery','rotationFactions','rotationWeeks','regularEventLabel','monthFinalEventLabel','occurrenceExceptions','dailyLimitShared','sharedDailyLimit'])delete candidate[key];
+    }
+    delete candidate.commandName;delete candidate.slashCommandName;delete candidate.outputChannel;delete candidate.settingsRunAt;delete candidate.condensedDateTime;delete candidate.shareGuildOfficerCooldowns;
     if(candidate.eventDurationMinutes===null)delete candidate.eventDurationMinutes;
-    if(candidate.eventDurationMinutes===null)delete candidate.eventDurationMinutes;
-    if(candidate.recurrence==='NONE')candidate.specialPattern='NONE';
+    if((candidate.recurrence||'NONE')==='NONE')candidate.specialPattern='NONE';
     try {
       requireValidTimeline(candidate,{allowIncompleteDrafts:true});
     } catch (error) {
@@ -905,22 +976,14 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
     account().chatChannels[e.commandId][model.guildKey(account().chatChannels[e.commandId],guild)] = v.outputChannel;
     e.settings.shareGuildOfficerCooldowns=v.shareGuildOfficerCooldowns;delete v.shareGuildOfficerCooldowns;
     e.settings.condensedDateTime=v.condensedDateTime;delete v.condensedDateTime;
-    e.settings.runAt = v.settingsRunAt;Object.assign(e.settings,delivery);if(delivery.reminderMinutes===null)delete e.settings.reminderMinutes;
-    delete v.outputChannel;
-    delete v.settingsRunAt;
+    e.settings.runAt = 'SCHEDULED';Object.assign(e.settings,delivery);if(delivery.reminderMinutes===null)delete e.settings.reminderMinutes;
+    delete v.outputChannel;delete v.settingsRunAt;delete v.commandName;delete v.slashCommandName;
     v.timeZone = guildZone();
-    Object.assign(e.command,identity);delete v.slashCommandName;
-    delete v.commandName;
-    v.weekdays=clone(s.weekdays||{});
-    if(['DAILY','WEEKLY','BIWEEKLY'].includes(v.recurrence)){
-      v.weekdays={};
-      if($('#use-event-weekdays').checked)p.querySelectorAll('[data-weekday]:checked').forEach(x=>setLuaValue(v.weekdays,Number(x.dataset.weekday),true));
-    }
-    if(v.recurrence==='NONE')v.specialPattern='NONE';
-
-    if(v.eventDurationMinutes===null){delete s.eventDurationMinutes;delete v.eventDurationMinutes;}
-    if(v.eventDurationMinutes===null){delete s.eventDurationMinutes;delete v.eventDurationMinutes;}
-    Object.assign(s, {timelineVersion:1,mode:"EVENT",reminders:s.reminders||{},importantTimes:s.importantTimes||{}}, v);
+    Object.assign(e.command,identity);
+    if(reminderTimeline){
+      s.startDate=v.eventDate;s.startTime=v.eventTime;delete v.eventDate;delete v.eventTime;delete s.eventDate;delete s.eventTime;delete s.eventDurationMinutes;s.specialPattern='NONE';
+    }else{delete s.startDate;delete s.startTime;delete s.startFold;if(v.eventDurationMinutes===null){delete s.eventDurationMinutes;delete v.eventDurationMinutes;}}
+    Object.assign(s, {timelineVersion:1,mode:reminderTimeline?'REMINDER':'EVENT',reminders:s.reminders||{},importantTimes:s.importantTimes||{}}, v);
     e.settings.schedule=s;
     changed();
     renderList();
@@ -928,7 +991,7 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
   $("#add-row").onclick = () => {
     e.settings.schedule=s;
     s.timelineVersion = 1;
-    s.mode = "EVENT";
+    s.mode = document.querySelector('[data-field=settingsRunAt]').value === 'REMINDER' ? 'REMINDER' : 'EVENT';
     s.reminders ??= {};
     append(s.reminders, {
       id: crypto.randomUUID(),
@@ -1217,7 +1280,7 @@ function renderDetail(focusReminderId = null,focusMessageId = null,expandNewMess
         refreshUnapplied();changed();
       };
     });
-  decorateFieldLabels();refreshEffectiveTimes();
+  decorateFieldLabels();refreshModeLabels();refreshEffectiveTimes();
   document.querySelectorAll('#detail details').forEach(d=>{const key=detailKey(d);if(openDetails.has(key))d.open=openDetails.get(key);});
   if(focusMessageId){requestAnimationFrame(()=>{const message=[...document.querySelectorAll('#detail .message')].find(el=>el.dataset.id===focusMessageId);if(message){if(expandNewMessage){message.open=true;const area=message.querySelector('textarea');area?.focus({preventScroll:true});area?.select();}else message.querySelector('.message-drag-handle')?.focus({preventScroll:true});message.scrollIntoView({block:'nearest',behavior:'instant'});}});}
   else if(focusReminderId){
@@ -1254,7 +1317,7 @@ function fields(root) {
 }
 $("#new-event").onclick = () => {
   const a=account(),target=accountName,currentGuild=guild;
-  showInputModal({title:'New guild entry',intro:'Create a command and message pool. New entries start as On Demand; choose Scheduled later if you need event reminders.',fields:[{key:'guild',label:'Guild name',value:currentGuild?(model.guildNames(a).get(currentGuild)||currentGuild):'',readonly:!!currentGuild},{key:'name',label:'Display name',maxLength:80},{key:'slashName',label:'Slash-command name'}],submitLabel:'Create entry',onReady:()=>{let customized=false;const display=$('#form-name'),slash=$('#form-slashName');display.oninput=()=>{if(!customized)slash.value=model.sanitizeCommandName(display.value);};slash.oninput=()=>{customized=true;};slash.onblur=()=>{slash.value=model.sanitizeCommandName(slash.value);};},onSubmit:values=>{
+  showInputModal({title:'New guild entry',intro:'Create a command and message pool. New entries start as On Demand; switch to Recurring (no event) for a weekday/hour standalone reminder, or Scheduled for event reminders.',fields:[{key:'guild',label:'Guild name',value:currentGuild?(model.guildNames(a).get(currentGuild)||currentGuild):'',readonly:!!currentGuild},{key:'name',label:'Display name',maxLength:80},{key:'slashName',label:'Slash-command name'}],submitLabel:'Create entry',onReady:()=>{let customized=false;const display=$('#form-name'),slash=$('#form-slashName');display.oninput=()=>{if(!customized)slash.value=model.sanitizeCommandName(display.value);};slash.oninput=()=>{customized=true;};slash.onblur=()=>{slash.value=model.sanitizeCommandName(slash.value);};},onSubmit:values=>{
   if(accountName!==target)throw Error('The selected account changed. Reopen this form.');
   const g=values.guild.toLowerCase();$('#form-slashName').value=model.sanitizeCommandName(values.slashName);const identity=model.validateCommandIdentity({displayName:values.name,name:values.slashName},vals(a.commands));
   const id = crypto.randomUUID();
@@ -1304,10 +1367,10 @@ function updateMessageDisplayLabels(event=selectedEvent()){
 }
 function renderOrdinaryMessagePool(event){
  const panel=document.querySelector('#ordinary-message-pool');if(!panel)return;
- const messages=eventMessages(event);
- panel.innerHTML=`<div class="heading"><h2>Message pool</h2><span class="badge" data-pool-count aria-live="polite"></span></div><p class="help">Check the messages this command may choose. Unchecked messages remain saved and recognizable when another player sends them.</p><div class="pool">${messages.map((message,index)=>`<label class="check"><input type="checkbox" data-message="${esc(message.id)}" data-ordinary-message="${esc(message.id)}" ${event.settings.disabledMessageIds?.[message.id]===true?'':'checked'}><span data-pool-message-label="${esc(message.id)}">${esc(model.messageDisplayName(message,index))}: ${esc(message.text)}</span></label>`).join('')||'<p class="help">Add a message to the library below to populate this pool.</p>'}</div><p class="pool-empty-note" data-pool-empty hidden>No messages enabled. This command will not prepare a message until one is enabled.</p>`;
+ const messages=eventMessages(event),reminderRow=event.settings.schedule?.mode==='REMINDER'?vals(event.settings.schedule.reminders)[0]:null,eligible=id=>reminderRow?vals(reminderRow.messageIds).includes(id):event.settings.disabledMessageIds?.[id]!==true;
+ panel.innerHTML=`<div class="heading"><h2>${reminderRow?'Reminder message pool':'Message pool'}</h2><span class="badge" data-pool-count aria-live="polite"></span></div><p class="help">Check the messages this ${reminderRow?'reminder':'command'} may choose. Unchecked messages remain saved and recognizable when another player sends them.</p><div class="pool">${messages.map((message,index)=>`<label class="check"><input type="checkbox" data-message="${esc(message.id)}" data-ordinary-message="${esc(message.id)}" ${eligible(message.id)?'checked':''}><span data-pool-message-label="${esc(message.id)}">${esc(model.messageDisplayName(message,index))}: ${esc(message.text)}</span></label>`).join('')||'<p class="help">Add a message to the library below to populate this pool.</p>'}</div><p class="pool-empty-note" data-pool-empty hidden>No messages enabled. This ${reminderRow?'reminder':'command'} will not prepare a message until one is enabled.</p>`;
  const summary=()=>{const boxes=[...panel.querySelectorAll('[data-ordinary-message]')],count=boxes.filter(x=>x.checked).length;panel.querySelector('[data-pool-count]').textContent=count+' of '+boxes.length+' enabled';panel.querySelector('[data-pool-empty]').hidden=count!==0;boxes.forEach(box=>box.closest('label').classList.toggle('pool-message-off',!box.checked));};
- panel.querySelectorAll('[data-ordinary-message]').forEach(box=>box.onchange=()=>{const id=box.dataset.ordinaryMessage;event.settings.disabledMessageIds??={};if(box.checked)delete event.settings.disabledMessageIds[id];else event.settings.disabledMessageIds[id]=true;if(!Object.keys(event.settings.disabledMessageIds).length)delete event.settings.disabledMessageIds;changed();summary();updateMessageDisplayLabels(event);});
+ panel.querySelectorAll('[data-ordinary-message]').forEach(box=>box.onchange=()=>{const id=box.dataset.ordinaryMessage;if(reminderRow){reminderRow.messageIds=tableArray([...panel.querySelectorAll('[data-ordinary-message]')].filter(x=>x.checked).map(x=>x.dataset.ordinaryMessage));}else{event.settings.disabledMessageIds??={};if(box.checked)delete event.settings.disabledMessageIds[id];else event.settings.disabledMessageIds[id]=true;if(!Object.keys(event.settings.disabledMessageIds).length)delete event.settings.disabledMessageIds;}changed();summary();updateMessageDisplayLabels(event);});
  summary();attachPoolPreviews(panel,event,null);
 }
 let messageUsageBubble=null,messageUsageSource=null;
@@ -1623,6 +1686,7 @@ function renderCalendar() {
     end = calendarBoundary(endCivil.toISOString().slice(0, 10), zone)+(calMode==='day'?7200:0),
     items = [];
   for (const e of list()) {
+    if (e.schedule?.mode === "REMINDER") continue;
     if (e.settings.runAt !== "SCHEDULED" && calState !== "all") continue;
     if (
       calChannel !== "all" &&
@@ -1642,7 +1706,7 @@ function renderCalendar() {
           "Schedule timezone differs from the guild. Set the guild timezone explicitly to align its schedules.",
         );
       for (const at of calendarOccurrences(e.schedule,start,end)) {
-        if (calKind === "all" && at < end && at + Number(e.schedule.eventDurationMinutes || 0)*60 >= start)
+        if (e.schedule.mode !== 'REMINDER' && calKind === "all" && at < end && at + Number(e.schedule.eventDurationMinutes || 0)*60 >= start)
           items.push({
             at,
             end: at + Number(e.schedule.eventDurationMinutes || 0)*60,

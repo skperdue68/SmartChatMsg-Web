@@ -6,6 +6,9 @@ const scheduleKeys = [
   "mode",
   "eventDate",
   "eventTime",
+  "startDate",
+  "startTime",
+  "startFold",
   "timeZone",
   "recurrence",
   "recurrenceInterval",
@@ -155,16 +158,18 @@ export function validatePortable(p) {
   if(isReservedCommandName(p.eventName))throw Error('That command name is reserved for SmartChatMsg.');
   text(p.guild, "guild");
   exact(p.schedule, scheduleKeys, "schedule");
-  const s = p.schedule;
-  if (s.timelineVersion !== 1 || s.mode !== "EVENT")
-    throw Error("Only timeline events can be imported.");
+  const s = p.schedule,standalone=s.mode==="REMINDER";
+  if (s.timelineVersion !== 1 || !["EVENT","REMINDER"].includes(s.mode))
+    throw Error("Only current event or standalone reminder timelines can be imported.");
+  const anchorDate = standalone ? s.startDate : s.eventDate,
+    anchorTime = standalone ? s.startTime : s.eventTime;
   if (
-    !/^\d{4}-\d{2}-\d{2}$/.test(s.eventDate) ||
-    !Number.isFinite(Date.parse(s.eventDate)) ||
-    new Date(s.eventDate).toISOString().slice(0, 10) !== s.eventDate ||
-    !validClock(s.eventTime)
+    !/^\d{4}-\d{2}-\d{2}$/.test(anchorDate) ||
+    !Number.isFinite(Date.parse(anchorDate)) ||
+    new Date(anchorDate).toISOString().slice(0, 10) !== anchorDate ||
+    !validClock(anchorTime)
   )
-    throw Error("Invalid actual event date or clock.");
+    throw Error(standalone?"Invalid reminder start date or clock.":"Invalid actual event date or clock.");
   if (!["ET", "CT", "MT", "PT"].includes(s.timeZone))
     throw Error("Unsupported timezone.");
   if (
@@ -184,6 +189,8 @@ export function validatePortable(p) {
     )
   )
     throw Error("Unsupported special pattern.");
+  if (standalone && (s.specialPattern || "NONE") !== "NONE")
+    throw Error("Standalone reminders cannot use a special pattern.");
   for(const key of ['regularEventLabel','monthFinalEventLabel'])if(s[key]!==undefined&&(typeof s[key]!=='string'||Array.from(s[key]).length>80))throw Error('Event labels must be text of up to 80 characters.');
   if (s.recurrenceInterval !== undefined)
     num(s.recurrenceInterval, "recurrence interval", 1, 999);
@@ -403,7 +410,7 @@ export function exportEventBundle(account,guild,selectedIds){
     const messages=event.messages.filter(m=>!m.locked);
     const settings=commandConfig(event.settings),scheduled=settings.runAt==='SCHEDULED';
     if(settings.disabledMessageIds){const sharedIds=new Set(messages.map(message=>message.id));settings.disabledMessageIds=Object.fromEntries(Object.entries(settings.disabledMessageIds).filter(([id])=>sharedIds.has(id)));if(!Object.keys(settings.disabledMessageIds).length)delete settings.disabledMessageIds;}
-    if(scheduled&&event.schedule.timelineVersion!==1)throw Error('Unsupported schedule format: '+event.command.name);
+    if(scheduled&&(event.schedule.timelineVersion!==1||!['EVENT','REMINDER'].includes(event.schedule.mode)))throw Error('Unsupported schedule format: '+event.command.name);
     const portable=scheduled?portableEvent(event,messages):null;
     items.push({eventName:sanitizeCommandName(event.command.name),...(event.command.displayName!==undefined||sanitizeCommandName(event.command.name)!==event.command.name?{displayName:commandDisplayName(event.command)}:{}),guild:event.guild,settings,outputChannel:account.chatChannels?.[event.commandId]?.[event.guild]||'Guild',schedule:portable?.schedule||null,messages:portable?.messages||orderedMessageEntries(messages).map((m,index)=>({id:m.id,text:m.text,variant:'ALL',...messageMetadata(m,index)}))});
   }
