@@ -14,7 +14,7 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.0"
   },
   "dependencies": {
     "mysql2": "^3.27.0"
