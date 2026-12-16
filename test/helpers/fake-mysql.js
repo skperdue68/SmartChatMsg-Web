@@ -1,6 +1,5 @@
 // Minimal in-memory mysql2/promise stand-in for database library tests.
 const NORMALIZED_TABLES = new Set([
-  'smartchatmsg_accounts',
   'smartchatmsg_guilds',
   'smartchatmsg_commands',
   'smartchatmsg_messages',
@@ -88,6 +87,11 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (selectAll && NORMALIZED_TABLES.has(selectAll[1])) {
       return [[...tableFor(selectAll[1]).values()].map(row => ({ ...row })), []];
     }
+    const selectWhere = /^SELECT \* FROM `([A-Za-z0-9_]+)` WHERE ([A-Za-z0-9_]+) = \?$/i.exec(normalized);
+    if (selectWhere && NORMALIZED_TABLES.has(selectWhere[1])) {
+      const matched = [...tableFor(selectWhere[1]).values()].filter(row => row[selectWhere[2]] === params[0]);
+      return [matched.map(row => ({ ...row })), []];
+    }
     const insert = /^INSERT INTO `([A-Za-z0-9_]+)` \(([^)]+)\) VALUES \(([^)]+)\)$/i.exec(normalized);
     if (insert && NORMALIZED_TABLES.has(insert[1])) {
       const tableName = insert[1];
@@ -99,12 +103,25 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       store.set(nextId, row);
       return [{ affectedRows: 1, insertId: nextId }, []];
     }
-    const removeByLibrary = /^DELETE FROM `([A-Za-z0-9_]+)` WHERE library_id = \?$/i.exec(normalized);
-    if (removeByLibrary && NORMALIZED_TABLES.has(removeByLibrary[1])) {
-      const store = tableFor(removeByLibrary[1]);
+    const update = /^UPDATE `([A-Za-z0-9_]+)` SET (.*) WHERE ([A-Za-z0-9_]+) = \?$/i.exec(normalized);
+    if (update && NORMALIZED_TABLES.has(update[1])) {
+      const store = tableFor(update[1]);
+      const columns = update[2].split(',').map(part => part.trim().split(/\s*=\s*/)[0].replace(/`/g, ''));
+      const whereValue = params[columns.length];
+      let affectedRows = 0;
+      for (const row of store.values()) {
+        if (row[update[3]] !== whereValue) continue;
+        columns.forEach((column, index) => { row[column] = params[index] === undefined ? null : params[index]; });
+        affectedRows++;
+      }
+      return [{ affectedRows }, []];
+    }
+    const deleteMessages = /^DELETE FROM `smartchatmsg_messages` WHERE guild_id = \? AND command_id = \?$/i.exec(normalized);
+    if (deleteMessages) {
+      const store = tableFor('smartchatmsg_messages');
       let affectedRows = 0;
       for (const [key, row] of store) {
-        if (row.library_id === params[0]) { store.delete(key); affectedRows++; }
+        if (row.guild_id === params[0] && row.command_id === params[1]) { store.delete(key); affectedRows++; }
       }
       return [{ affectedRows }, []];
     }

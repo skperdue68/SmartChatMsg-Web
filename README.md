@@ -78,13 +78,17 @@ MARIADB_PASSWORD=YOUR_DATABASE_PASSWORD
 # MARIADB_CONNECTION_LIMIT=10
 ```
 
-`MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_USER`, `MARIADB_PASSWORD` and `MARIADB_CONNECTION_LIMIT` use the same names as GuildSync. The database name is always `SmartChatMsg`, so GuildSync can connect to the same database without an extra name setting. On startup with the toggle enabled, the server connects without selecting a database, runs a `CREATE DATABASE IF NOT EXISTS` statement for `SmartChatMsg` and creates the library table if missing. The MariaDB account needs permission to create the database and table. If startup cannot initialize the database, the server logs the error and exits.
+`MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_USER`, `MARIADB_PASSWORD` and `MARIADB_CONNECTION_LIMIT` use the same names as GuildSync. The database name is always `SmartChatMsg`, so GuildSync can connect to the same database without an extra name setting. On startup with the toggle enabled, the server connects without selecting a database, runs a `CREATE DATABASE IF NOT EXISTS` statement for `SmartChatMsg` and creates the library and GuildSync tables if missing. The MariaDB account needs permission to create the database and tables. If startup cannot initialize the database, the server logs the error and exits.
 
 The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name), `name`, `kind` (`configuration` or `export`), `content` (validated Lua or normalized event-export JSON), `bytes`, `created_at`, `updated_at`, `password_hash` and `password_salt`. Listing, loading, overwriting, deleting, passwords, quotas, throttling and validation work the same as file storage. Existing files in `LIBRARY_DIR` are not imported automatically; save entries again after enabling the database if you need them there. `npm run library:reset-password` uses the same `.env` and updates the database record when the toggle is enabled.
 
-The server also creates four structured tables at startup: `smartchatmsg_accounts`, `smartchatmsg_guilds`, `smartchatmsg_commands` and `smartchatmsg_messages`. Saving a full configuration (`kind = 'configuration'`) writes its accounts, guilds, commands, messages, settings and runtime usage into these tables. Saving an event export does not change them. Overwriting a configuration replaces its rows, and deleting it removes its rows; another saved configuration with the same account remains available. Runtime data includes message `use_count`, `last_used_at`, `last_used_param_text`, command cooldowns, command `last_used_at`, automatic zone sends and the full timeline/availability usage state in `schedule_json`. Locked and disabled messages remain marked with `locked` and `enabled`.
+The server also creates three guild-level tables for GuildSync:
 
-For GuildSync integration, GuildSync can connect to the `SmartChatMsg` database on the same MariaDB server and read the structured tables directly, or use the read API below. Keep `password_hash` and `password_salt` private. GuildSync-side support is separate and is not changed by this repository.
+- `smartchatmsg_guilds`: `guild_id` (GuildSync guild ID), optional `guild_name`, `updated_at`.
+- `smartchatmsg_commands`: `guild_id`, `command_id`, optional `command_name`, `display_name`, `output_channel`, `run_at`, `settings_json`, `schedule_json`, `updated_at`.
+- `smartchatmsg_messages`: `guild_id`, `command_id`, `message_id`, optional `name`, `display_order`, `text`, `variant`, `updated_at`.
+
+Commands and messages are stored per GuildSync guild ID, not per account. The tables hold only command and message definitions; message usage, cooldowns and other per-user status stay on the GuildSync side. Saving a library configuration does not change these tables. GuildSync fills and updates them through the upsert API below. Keep `password_hash` and `password_salt` private. GuildSync-side file writing is separate and is not changed by this repository.
 
 GuildSync can check readiness with `GET /api/integration/status` on the SmartChatMsg server before using the database:
 
@@ -99,92 +103,61 @@ GuildSync can check readiness with `GET /api/integration/status` on the SmartCha
 }
 ```
 
-`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all five library/GuildSync tables usable. With file storage, both values are false. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API.
+`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all four library/GuildSync tables usable. With file storage, both values are false. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API.
 
-### GuildSync structured read API
+### GuildSync guild commands API
 
-`GET /api/integration/commands` returns each account's guilds, commands, messages and message usage state as JSON. GuildSync does not need to parse SavedVariables Lua or export JSON. The endpoint uses the same Host and Origin rules as the library API, allows only GET and HEAD, and returns `503` when the database backend is off or its tables are unavailable. Use `?account=@name` and `?guild=GuildName` to filter; both filters are case-insensitive.
+`GET /api/integration/commands?guildId=GUILD_ID` returns the stored commands and messages for one guild as JSON. `PUT /api/integration/commands?guildId=GUILD_ID` upserts commands and messages for that guild. Both endpoints use the same Host and Origin rules as the library API, return `503` when the database backend is off or its tables are unavailable, and return `400` when `guildId` or the payload is invalid. `GET` returns `404` for an unknown guild. The `PUT` request needs a matching `Origin` header and `Content-Type: application/json`, and allows `GET`, `HEAD` and `PUT` methods.
 
-When the same account appears in more than one saved configuration, the most recently saved configuration provides that account's snapshot. Password-protected configurations are omitted from this public read endpoint; GuildSync can still read the database tables directly with its own trusted database credentials. Deleted configurations are removed automatically.
+The `PUT` body has `guildName` (optional text or null) and a `commands` array. Each command has an `id` and optional `name`, `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message has an `id`, required `text`, and optional `name`, `displayOrder` and `variant`. A command that already exists is updated only with the fields sent; omitted fields stay unchanged. When a command includes `messages`, that command's message list is replaced by the sent list; an empty list clears it. Commands not included in the request stay in the database. Unknown fields are ignored.
+
+Example `PUT` body:
 
 ```json
 {
-  "accounts": [
+  "guildName": "Alpha",
+  "commands": [
     {
-      "account": "@fixture",
-      "source": { "libraryId": "...", "name": "Guild config", "updatedAt": "2026-12-16T06:00:00.000Z" },
-      "settings": {
-        "defaultGuildIndex": 1,
-        "revertChatSeconds": 60,
-        "schedulingTimeZone": "ET",
-        "scheduledSendingEnabled": true
-      },
-      "guilds": [
-        {
-          "key": "alpha",
-          "name": "Alpha",
-          "guildIndex": 1,
-          "timeZone": "ET",
-          "commands": [
-            {
-              "id": "cmd-tours",
-              "name": "tours",
-              "displayName": "Tuesday Tours",
-              "outputChannel": "Officer",
-              "runAt": "ON_DEMAND",
-              "enabled": true,
-              "paused": false,
-              "scheduleMode": null,
-              "scheduleEventDate": null,
-              "scheduleRecurrence": null,
-              "scheduleSpecialPattern": null,
-              "schedule": null,
-              "settings": {
-                "reminderMinutes": 60,
-                "reminderRetryMinutes": 15,
-                "autoPopulateOnZone": false,
-                "autoPopulateCooldownMinutes": 90,
-                "openStatusPanelOnRun": true,
-                "populateSound": "DUEL_START",
-                "shareGuildOfficerCooldowns": false,
-                "condensedDateTime": false
-              },
-              "usage": {
-                "lastUsedAt": 1700000100,
-                "lastUsedGuildIndex": 1,
-                "lastUsedParamText": "tours now",
-                "lastAutoPopulateSentAtByZone": { "stonefalls": 1700000000 },
-                "observedChatCooldowns": { "peer": { "at": 1700000050 } }
-              },
-              "messages": [
-                {
-                  "id": "msg-one",
-                  "name": "Greeting",
-                  "displayName": "Greeting",
-                  "text": "Hello Alpha",
-                  "displayOrder": 2,
-                  "variant": "ALL",
-                  "locked": false,
-                  "enabled": true,
-                  "inSchedule": false,
-                  "usage": {
-                    "used": true,
-                    "useCount": 3,
-                    "lastUsedAt": 1700000100,
-                    "lastUsedParamText": "alpha params"
-                  }
-                }
-              ]
-            }
-          ]
-        }
+      "id": "cmd-tours",
+      "name": "tours",
+      "displayName": "Tuesday Tours",
+      "outputChannel": "Officer",
+      "runAt": "ON_DEMAND",
+      "settings": { "reminderMinutes": 60, "shareGuildOfficerCooldowns": false },
+      "schedule": null,
+      "messages": [
+        { "id": "msg-one", "name": "Greeting", "text": "Hello Alpha", "displayOrder": 2, "variant": "ALL" }
       ]
     }
   ]
 }
 ```
 
-For scheduled commands, `schedule` contains the full structured timeline, including reminder periods and usage maps (`timelineUsage`, `availabilityUsage`, and so on), while the flat `scheduleMode`, `scheduleEventDate` and `scheduleRecurrence` fields support simple lookups.
+The response from `GET` or `PUT` is:
+
+```json
+{
+  "guild": {
+    "guildId": "1234567890",
+    "guildName": "Alpha",
+    "updatedAt": "2026-12-16T06:00:00.000Z",
+    "commands": [
+      {
+        "id": "cmd-tours",
+        "name": "tours",
+        "displayName": "Tuesday Tours",
+        "outputChannel": "Officer",
+        "runAt": "ON_DEMAND",
+        "settings": { "reminderMinutes": 60, "shareGuildOfficerCooldowns": false },
+        "schedule": null,
+        "messages": [
+          { "id": "msg-one", "name": "Greeting", "text": "Hello Alpha", "displayOrder": 2, "variant": "ALL" }
+        ]
+      }
+    ]
+  }
+}
+```
 
 ## Migrating a legacy schedule
 

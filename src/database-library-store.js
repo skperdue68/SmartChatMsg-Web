@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   createExclusiveLock,
   createPasswordGuard,
@@ -10,15 +11,13 @@ import {
   validId,
   validatePassword,
 } from './library-core.js';
-import { extractGuildSyncSnapshots } from './guildsync-data.js';
 
 export const DEFAULT_DATABASE_NAME = 'SmartChatMsg';
 export const LIBRARY_TABLE = 'smartchatmsg_library';
-export const ACCOUNTS_TABLE = 'smartchatmsg_accounts';
 export const GUILDS_TABLE = 'smartchatmsg_guilds';
 export const COMMANDS_TABLE = 'smartchatmsg_commands';
 export const MESSAGES_TABLE = 'smartchatmsg_messages';
-export const GUILDSYNC_TABLES = [ACCOUNTS_TABLE, GUILDS_TABLE, COMMANDS_TABLE, MESSAGES_TABLE];
+export const GUILDSYNC_TABLES = [GUILDS_TABLE, COMMANDS_TABLE, MESSAGES_TABLE];
 export const ALL_TABLES = [LIBRARY_TABLE, ...GUILDSYNC_TABLES];
 const DATABASE_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const METADATA_COLUMNS = 'id, name, kind, bytes, created_at, updated_at, password_hash, password_salt';
@@ -40,90 +39,47 @@ export const LIBRARY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${LIBRARY_TABLE}
   KEY \`${LIBRARY_TABLE}_kind\` (\`kind\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
-export const ACCOUNTS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${ACCOUNTS_TABLE}\` (
-  \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  \`library_id\` CHAR(64) NOT NULL,
-  \`account_name\` VARCHAR(500) NOT NULL,
-  \`default_guild_index\` INT NULL,
-  \`revert_chat_seconds\` INT NULL,
-  \`scheduling_time_zone\` VARCHAR(16) NULL,
-  \`scheduled_sending_enabled\` TINYINT(1) NULL,
-  \`updated_at\` VARCHAR(32) NOT NULL,
-  PRIMARY KEY (\`id\`),
-  KEY \`${ACCOUNTS_TABLE}_library\` (\`library_id\`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
-
 export const GUILDS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${GUILDS_TABLE}\` (
-  \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  \`library_id\` CHAR(64) NOT NULL,
-  \`account_name\` VARCHAR(500) NOT NULL,
-  \`guild_key\` VARCHAR(500) NOT NULL,
-  \`guild_name\` VARCHAR(500) NOT NULL,
-  \`guild_index\` INT NULL,
-  \`time_zone\` VARCHAR(16) NULL,
+  \`guild_id\` VARCHAR(191) NOT NULL,
+  \`guild_name\` VARCHAR(500) NULL,
   \`updated_at\` VARCHAR(32) NOT NULL,
-  PRIMARY KEY (\`id\`),
-  KEY \`${GUILDS_TABLE}_library\` (\`library_id\`)
+  PRIMARY KEY (\`guild_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
 export const COMMANDS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${COMMANDS_TABLE}\` (
   \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  \`library_id\` CHAR(64) NOT NULL,
-  \`account_name\` VARCHAR(500) NOT NULL,
-  \`guild_key\` VARCHAR(500) NOT NULL,
+  \`command_key\` CHAR(64) NOT NULL,
+  \`guild_id\` VARCHAR(191) NOT NULL,
   \`command_id\` VARCHAR(500) NOT NULL,
-  \`command_name\` VARCHAR(500) NOT NULL,
-  \`display_name\` VARCHAR(500) NOT NULL,
-  \`output_channel\` VARCHAR(32) NOT NULL,
-  \`run_at\` VARCHAR(32) NOT NULL,
-  \`schedule_mode\` VARCHAR(32) NULL,
-  \`schedule_event_date\` VARCHAR(16) NULL,
-  \`schedule_recurrence\` VARCHAR(32) NULL,
-  \`schedule_special_pattern\` VARCHAR(32) NULL,
-  \`enabled\` TINYINT(1) NOT NULL,
-  \`paused\` TINYINT(1) NOT NULL,
-  \`reminder_minutes\` INT NULL,
-  \`reminder_retry_minutes\` INT NULL,
-  \`auto_populate_on_zone\` TINYINT(1) NULL,
-  \`auto_populate_cooldown_minutes\` INT NULL,
-  \`open_status_panel_on_run\` TINYINT(1) NULL,
-  \`populate_sound\` VARCHAR(500) NULL,
-  \`share_guild_officer_cooldowns\` TINYINT(1) NULL,
-  \`condensed_date_time\` TINYINT(1) NULL,
-  \`last_used_at\` BIGINT NULL,
-  \`last_used_guild_index\` INT NULL,
-  \`last_used_param_text\` LONGTEXT NULL,
-  \`auto_populate_sent_by_zone\` LONGTEXT NULL,
-  \`observed_chat_cooldowns\` LONGTEXT NULL,
+  \`command_name\` VARCHAR(500) NULL,
+  \`display_name\` VARCHAR(500) NULL,
+  \`output_channel\` VARCHAR(64) NULL,
+  \`run_at\` VARCHAR(32) NULL,
+  \`settings_json\` LONGTEXT NULL,
   \`schedule_json\` LONGTEXT NULL,
   \`updated_at\` VARCHAR(32) NOT NULL,
   PRIMARY KEY (\`id\`),
-  KEY \`${COMMANDS_TABLE}_library\` (\`library_id\`)
+  UNIQUE KEY \`${COMMANDS_TABLE}_key\` (\`command_key\`),
+  KEY \`${COMMANDS_TABLE}_guild\` (\`guild_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
 export const MESSAGES_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${MESSAGES_TABLE}\` (
   \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-  \`library_id\` CHAR(64) NOT NULL,
-  \`account_name\` VARCHAR(500) NOT NULL,
-  \`guild_key\` VARCHAR(500) NOT NULL,
+  \`message_key\` CHAR(64) NOT NULL,
+  \`guild_id\` VARCHAR(191) NOT NULL,
   \`command_id\` VARCHAR(500) NOT NULL,
   \`message_id\` VARCHAR(500) NOT NULL,
   \`name\` VARCHAR(500) NULL,
   \`display_order\` INT NULL,
   \`text\` LONGTEXT NOT NULL,
-  \`variant\` VARCHAR(500) NULL,
-  \`locked\` TINYINT(1) NOT NULL,
-  \`enabled\` TINYINT(1) NOT NULL,
-  \`used_in_schedule\` TINYINT(1) NOT NULL,
-  \`use_count\` BIGINT UNSIGNED NOT NULL,
-  \`last_used_at\` BIGINT NULL,
-  \`last_used_param_text\` LONGTEXT NULL,
+  \`variant\` VARCHAR(191) NULL,
   \`updated_at\` VARCHAR(32) NOT NULL,
   PRIMARY KEY (\`id\`),
-  KEY \`${MESSAGES_TABLE}_library\` (\`library_id\`)
+  UNIQUE KEY \`${MESSAGES_TABLE}_key\` (\`message_key\`),
+  KEY \`${MESSAGES_TABLE}_guild\` (\`guild_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
-export const GUILDSYNC_SCHEMA_SQL = [ACCOUNTS_SCHEMA_SQL, GUILDS_SCHEMA_SQL, COMMANDS_SCHEMA_SQL, MESSAGES_SCHEMA_SQL];
+export const GUILDSYNC_SCHEMA_SQL = [GUILDS_SCHEMA_SQL, COMMANDS_SCHEMA_SQL, MESSAGES_SCHEMA_SQL];
 export const SCHEMA_SQL_STATEMENTS = [LIBRARY_SCHEMA_SQL, ...GUILDSYNC_SCHEMA_SQL];
 
 export function validateDatabaseName(name) {
@@ -154,11 +110,94 @@ const numberOrNull = value => {
   return Number.isFinite(number) ? number : null;
 };
 
-const booleanValue = value => Number(value) === 1;
 const parseJson = value => {
   if (value === null || value === undefined || value === '') return null;
   if (typeof value === 'object') return value;
   try { return JSON.parse(String(value)); } catch { return null; }
+};
+
+const digest = (...parts) => createHash('sha256').update(parts.join('\u0000')).digest('hex');
+const commandKey = (guildId, commandId) => digest(guildId, commandId);
+const messageKey = (guildId, commandId, messageId) => digest(guildId, commandId, messageId);
+
+const badInput = message => new LibraryError(400, message);
+const checkText = (value, label, max, { allowEmpty = false, allowNewlines = false } = {}) => {
+  if (typeof value !== 'string') throw badInput(`${label} must be text.`);
+  const text = value.trim();
+  if (!allowEmpty && !text) throw badInput(`${label} must not be empty.`);
+  if (text.length > max) throw badInput(`${label} is too long.`);
+  if ((!allowNewlines && /[\u0000-\u001f\u007f]/.test(text)) || /\u0000/.test(text)) throw badInput(`${label} is invalid.`);
+  return text;
+};
+const optionalText = (value, label, max) => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const text = checkText(value, label, max, { allowEmpty: true });
+  return text || null;
+};
+const optionalJsonObject = (value, label) => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw badInput(`${label} must be a JSON object or null.`);
+  return JSON.stringify(value);
+};
+const normalizeDisplayOrder = value => {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!Number.isInteger(value) || value < 1 || value > 1000000) throw badInput('Message displayOrder must be a whole number from 1 to 1000000.');
+  return value;
+};
+const normalizeGuildId = value => {
+  if (typeof value !== 'string' || !value.trim()) throw badInput('Provide a guildId query parameter.');
+  const guildId = value.trim();
+  if (guildId.length > 191 || /[\u0000-\u001f\u007f]/.test(guildId)) throw badInput('The guildId is invalid or too long.');
+  return guildId;
+};
+const normalizeCommandPayload = payload => {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw badInput('Provide a JSON object.');
+  const guildName = payload.guildName === undefined
+    ? undefined
+    : payload.guildName === null ? null : optionalText(payload.guildName, 'Guild name', 500) ?? null;
+  if (!Array.isArray(payload.commands)) throw badInput('Provide a commands array.');
+  if (payload.commands.length > 1000) throw badInput('Too many commands.');
+  const commandIds = new Set();
+  const commands = payload.commands.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw badInput('Each command must be a JSON object.');
+    const id = checkText(entry.id, 'Command id', 500);
+    if (commandIds.has(id)) throw badInput(`Duplicate command id: ${id}`);
+    commandIds.add(id);
+    let messages;
+    if (entry.messages !== undefined) {
+      if (!Array.isArray(entry.messages)) throw badInput('Command messages must be an array.');
+      if (entry.messages.length > 10000) throw badInput('Too many messages in one command.');
+      const messageIds = new Set();
+      messages = entry.messages.map(message => {
+        if (!message || typeof message !== 'object' || Array.isArray(message)) throw badInput('Each message must be a JSON object.');
+        const messageId = checkText(message.id, 'Message id', 500);
+        if (messageIds.has(messageId)) throw badInput(`Duplicate message id in ${id}: ${messageId}`);
+        messageIds.add(messageId);
+        if (typeof message.text !== 'string') throw badInput('Message text must be text.');
+        return {
+          id: messageId,
+          name: optionalText(message.name, 'Message name', 500),
+          text: message.text,
+          displayOrder: normalizeDisplayOrder(message.displayOrder),
+          variant: optionalText(message.variant, 'Message variant', 191),
+        };
+      });
+    }
+    return {
+      id,
+      name: optionalText(entry.name, 'Command name', 500),
+      displayName: optionalText(entry.displayName, 'Command display name', 500),
+      outputChannel: optionalText(entry.outputChannel, 'Output channel', 64),
+      runAt: optionalText(entry.runAt, 'Run mode', 32),
+      settings: optionalJsonObject(entry.settings, 'Command settings'),
+      schedule: optionalJsonObject(entry.schedule, 'Command schedule'),
+      messages,
+    };
+  });
+  return { guildName, commands };
 };
 
 async function withTransaction(pool, action) {
@@ -177,56 +216,50 @@ async function withTransaction(pool, action) {
   }
 }
 
-async function deleteGuildSyncRows(connection, id) {
-  for (const table of [MESSAGES_TABLE, COMMANDS_TABLE, GUILDS_TABLE, ACCOUNTS_TABLE]) {
-    await connection.execute(`DELETE FROM \`${table}\` WHERE library_id = ?`, [id]);
+async function readGuildFromPool(pool, guildId) {
+  const [guildRows] = await pool.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?`, [guildId]);
+  const guildRow = guildRows[0];
+  if (!guildRow) return null;
+  const [[commandRows], [messageRows]] = await Promise.all([
+    pool.execute(`SELECT * FROM \`${COMMANDS_TABLE}\` WHERE guild_id = ?`, [guildId]),
+    pool.execute(`SELECT * FROM \`${MESSAGES_TABLE}\` WHERE guild_id = ?`, [guildId]),
+  ]);
+  const messagesByCommand = new Map();
+  for (const row of messageRows) {
+    if (!messagesByCommand.has(row.command_id)) messagesByCommand.set(row.command_id, []);
+    messagesByCommand.get(row.command_id).push(row);
   }
+  const commands = [...commandRows]
+    .sort((left, right) => Number(left.id) - Number(right.id) || String(left.command_id).localeCompare(String(right.command_id)))
+    .map(row => ({
+      id: row.command_id,
+      name: row.command_name ?? null,
+      displayName: row.display_name ?? null,
+      outputChannel: row.output_channel ?? null,
+      runAt: row.run_at ?? null,
+      settings: parseJson(row.settings_json),
+      schedule: parseJson(row.schedule_json),
+      messages: [...(messagesByCommand.get(row.command_id) || [])]
+        .sort((left, right) => {
+          const leftOrder = left.display_order === null || left.display_order === undefined ? Infinity : Number(left.display_order);
+          const rightOrder = right.display_order === null || right.display_order === undefined ? Infinity : Number(right.display_order);
+          return leftOrder - rightOrder || Number(left.id) - Number(right.id) || String(left.message_id).localeCompare(String(right.message_id));
+        })
+        .map(message => ({
+          id: message.message_id,
+          name: message.name ?? null,
+          text: message.text ?? '',
+          displayOrder: numberOrNull(message.display_order),
+          variant: message.variant ?? null,
+        })),
+    }));
+  return {
+    guildId: guildRow.guild_id,
+    guildName: guildRow.guild_name ?? null,
+    updatedAt: guildRow.updated_at,
+    commands,
+  };
 }
-
-async function insertGuildSyncSnapshots(connection, id, snapshots, timestamp) {
-  for (const account of snapshots) {
-    await connection.execute(
-      `INSERT INTO \`${ACCOUNTS_TABLE}\` (library_id, account_name, default_guild_index, revert_chat_seconds, scheduling_time_zone, scheduled_sending_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, account.account_name, account.default_guild_index, account.revert_chat_seconds, account.scheduling_time_zone, account.scheduled_sending_enabled, timestamp],
-    );
-    for (const guild of account.guilds) {
-      await connection.execute(
-        `INSERT INTO \`${GUILDS_TABLE}\` (library_id, account_name, guild_key, guild_name, guild_index, time_zone, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [id, account.account_name, guild.key, guild.name, guild.guild_index, guild.time_zone, timestamp],
-      );
-      for (const command of guild.commands) {
-        await connection.execute(
-          `INSERT INTO \`${COMMANDS_TABLE}\` (library_id, account_name, guild_key, command_id, command_name, display_name, output_channel, run_at, schedule_mode, schedule_event_date, schedule_recurrence, schedule_special_pattern, enabled, paused, reminder_minutes, reminder_retry_minutes, auto_populate_on_zone, auto_populate_cooldown_minutes, open_status_panel_on_run, populate_sound, share_guild_officer_cooldowns, condensed_date_time, last_used_at, last_used_guild_index, last_used_param_text, auto_populate_sent_by_zone, observed_chat_cooldowns, schedule_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            id, account.account_name, guild.key, command.command_id, command.command_name, command.display_name,
-            command.output_channel, command.run_at, command.schedule_mode, command.schedule_event_date,
-            command.schedule_recurrence, command.schedule_special_pattern, command.enabled, command.paused,
-            command.reminder_minutes, command.reminder_retry_minutes, command.auto_populate_on_zone,
-            command.auto_populate_cooldown_minutes, command.open_status_panel_on_run, command.populate_sound,
-            command.share_guild_officer_cooldowns, command.condensed_date_time, command.last_used_at,
-            command.last_used_guild_index, command.last_used_param_text, command.auto_populate_sent_by_zone,
-            command.observed_chat_cooldowns, command.schedule_json, timestamp,
-          ],
-        );
-        for (const message of command.messages) {
-          await connection.execute(
-            `INSERT INTO \`${MESSAGES_TABLE}\` (library_id, account_name, guild_key, command_id, message_id, name, display_order, text, variant, locked, enabled, used_in_schedule, use_count, last_used_at, last_used_param_text, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              id, account.account_name, guild.key, command.command_id, message.message_id,
-              message.name, message.display_order, message.text, message.variant, message.locked,
-              message.enabled, message.used_in_schedule, message.use_count, message.last_used_at,
-              message.last_used_param_text, timestamp,
-            ],
-          );
-        }
-      }
-    }
-  }
-}
-
-const snapshotKey = (library, account) => `${library}\u0000${account}`;
-const guildSnapshotKey = (library, account, guild) => `${library}\u0000${account}\u0000${guild}`;
-const commandSnapshotKey = (library, account, guild, command) => `${library}\u0000${account}\u0000${guild}\u0000${command}`;
 
 export function createDatabaseLibraryStore({
   host = '127.0.0.1',
@@ -296,11 +329,6 @@ export function createDatabaseLibraryStore({
     },
     async save(name, content, { overwrite = false, password = '', kind = 'configuration' } = {}) {
       const prepared = prepareLibrarySave({ name, content, overwrite, password, kind });
-      let snapshots = [];
-      if (prepared.kind === 'configuration') {
-        try { snapshots = extractGuildSyncSnapshots(prepared.content); }
-        catch (error) { throw new LibraryError(400, error.message || 'Invalid SmartChatMsg SavedVariables.'); }
-      }
       const pool = await ready();
       return exclusive(prepared.id, async () => {
         const existing = (await selectRecord(pool, prepared.id))?.record;
@@ -328,26 +356,22 @@ export function createDatabaseLibraryStore({
           ...(existing ? { updatedAt: timestamp } : {}),
           ...(passwordHash ? { passwordHash, passwordSalt } : {}),
         };
-        await withTransaction(pool, async connection => {
-          if (existing) {
-            await connection.execute(
-              `UPDATE \`${LIBRARY_TABLE}\` SET name = ?, kind = ?, content = ?, bytes = ?, updated_at = ?, password_hash = ?, password_salt = ? WHERE id = ?`,
-              [prepared.name, prepared.kind, prepared.content, prepared.bytes, timestamp, passwordHash ?? null, passwordSalt ?? null, prepared.id],
+        if (existing) {
+          await pool.execute(
+            `UPDATE \`${LIBRARY_TABLE}\` SET name = ?, kind = ?, content = ?, bytes = ?, updated_at = ?, password_hash = ?, password_salt = ? WHERE id = ?`,
+            [prepared.name, prepared.kind, prepared.content, prepared.bytes, timestamp, passwordHash ?? null, passwordSalt ?? null, prepared.id],
+          );
+        } else {
+          try {
+            await pool.execute(
+              `INSERT INTO \`${LIBRARY_TABLE}\` (id, name, kind, content, bytes, created_at, updated_at, password_hash, password_salt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [prepared.id, prepared.name, prepared.kind, prepared.content, prepared.bytes, record.createdAt, null, passwordHash ?? null, passwordSalt ?? null],
             );
-          } else {
-            try {
-              await connection.execute(
-                `INSERT INTO \`${LIBRARY_TABLE}\` (id, name, kind, content, bytes, created_at, updated_at, password_hash, password_salt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [prepared.id, prepared.name, prepared.kind, prepared.content, prepared.bytes, record.createdAt, null, passwordHash ?? null, passwordSalt ?? null],
-              );
-            } catch (error) {
-              if (error?.code === 'ER_DUP_ENTRY') throw new LibraryError(409, 'That name already exists; choose a unique name.');
-              throw error;
-            }
+          } catch (error) {
+            if (error?.code === 'ER_DUP_ENTRY') throw new LibraryError(409, 'That name already exists; choose a unique name.');
+            throw error;
           }
-          await deleteGuildSyncRows(connection, prepared.id);
-          if (snapshots.length) await insertGuildSyncSnapshots(connection, prepared.id, snapshots, timestamp);
-        });
+        }
         return publicMetadata(record);
       });
     },
@@ -359,10 +383,7 @@ export function createDatabaseLibraryStore({
         const existing = (await selectRecord(pool, id))?.record;
         if (!existing) throw new LibraryError(404, 'Shared file not found.');
         await passwords.verify(id, existing, password, 'delete');
-        await withTransaction(pool, async connection => {
-          await deleteGuildSyncRows(connection, id);
-          await connection.execute(`DELETE FROM \`${LIBRARY_TABLE}\` WHERE id = ?`, [id]);
-        });
+        await pool.execute(`DELETE FROM \`${LIBRARY_TABLE}\` WHERE id = ?`, [id]);
         passwords.clear(id);
         return publicMetadata(existing);
       });
@@ -389,169 +410,62 @@ export function createDatabaseLibraryStore({
         return Buffer.isBuffer(row.content) ? row.content : Buffer.from(String(row.content), 'utf8');
       });
     },
-    async guildSyncData({ account, guild, includeProtected = false } = {}) {
+    async guildData(guildId) {
+      const id = normalizeGuildId(guildId);
       const pool = await ready();
-      const accountFilter = typeof account === 'string' && account.trim() ? account.trim().toLowerCase() : null;
-      const guildFilter = typeof guild === 'string' && guild.trim() ? guild.trim().toLowerCase() : null;
-      const [[accountRows], [libraryRows]] = await Promise.all([
-        pool.execute(`SELECT * FROM \`${ACCOUNTS_TABLE}\``),
-        pool.execute(`SELECT id, name, kind, created_at, updated_at, password_hash FROM \`${LIBRARY_TABLE}\``),
-      ]);
-      const libraryById = new Map(libraryRows
-        .filter(row => (row.kind || 'configuration') === 'configuration')
-        .map(row => [row.id, { ...row, protected: Boolean(row.password_hash) }]));
-      const sortedAccounts = [...accountRows].sort((left, right) =>
-        String(right.updated_at || '').localeCompare(String(left.updated_at || ''))
-        || String(right.library_id || '').localeCompare(String(left.library_id || '')));
-      const selectedAccounts = new Map();
-      const seenAccounts = new Set();
-      for (const row of sortedAccounts) {
-        const accountName = String(row.account_name ?? '');
-        if (!accountName || seenAccounts.has(accountName)) continue;
-        if (accountFilter && accountName.toLowerCase() !== accountFilter) continue;
-        seenAccounts.add(accountName);
-        const source = libraryById.get(row.library_id);
-        if (!source) continue;
-        // Protected configurations are readable only through the library load flow with their password.
-        if (source.protected && !includeProtected) continue;
-        selectedAccounts.set(accountName, { row, source });
-      }
-      if (!selectedAccounts.size) return { accounts: [] };
-      const selectedKeys = new Set([...selectedAccounts.values()].map(({ row }) => snapshotKey(row.library_id, row.account_name)));
-      const [[guildRows], [commandRows], [messageRows]] = await Promise.all([
-        pool.execute(`SELECT * FROM \`${GUILDS_TABLE}\``),
-        pool.execute(`SELECT * FROM \`${COMMANDS_TABLE}\``),
-        pool.execute(`SELECT * FROM \`${MESSAGES_TABLE}\``),
-      ]);
-      const guildsBySnapshot = new Map();
-      for (const row of guildRows) {
-        const key = snapshotKey(row.library_id, row.account_name);
-        if (!selectedKeys.has(key)) continue;
-        if (!guildsBySnapshot.has(key)) guildsBySnapshot.set(key, []);
-        guildsBySnapshot.get(key).push(row);
-      }
-      const commandsByGuild = new Map();
-      for (const row of commandRows) {
-        const key = snapshotKey(row.library_id, row.account_name);
-        if (!selectedKeys.has(key)) continue;
-        const guildKey = guildSnapshotKey(row.library_id, row.account_name, row.guild_key);
-        if (!commandsByGuild.has(guildKey)) commandsByGuild.set(guildKey, []);
-        commandsByGuild.get(guildKey).push(row);
-      }
-      const messagesByCommand = new Map();
-      for (const row of messageRows) {
-        const key = snapshotKey(row.library_id, row.account_name);
-        if (!selectedKeys.has(key)) continue;
-        const commandKey = commandSnapshotKey(row.library_id, row.account_name, row.guild_key, row.command_id);
-        if (!messagesByCommand.has(commandKey)) messagesByCommand.set(commandKey, []);
-        messagesByCommand.get(commandKey).push(row);
-      }
-
-      const accounts = [...selectedAccounts.entries()]
-        .sort(([left], [right]) => left.localeCompare(right, 'en', { sensitivity: 'base' }) || left.localeCompare(right))
-        .map(([accountName, { row, source }]) => {
-          const key = snapshotKey(row.library_id, row.account_name);
-          const guilds = (guildsBySnapshot.get(key) || [])
-            .filter(guildRow => !guildFilter
-              || String(guildRow.guild_key).toLowerCase() === guildFilter
-              || String(guildRow.guild_name).toLowerCase() === guildFilter)
-            .sort((left, right) =>
-              String(left.guild_name).localeCompare(String(right.guild_name), 'en', { sensitivity: 'base' })
-              || String(left.guild_key).localeCompare(String(right.guild_key)))
-            .map(guildRow => {
-              const guildKey = guildSnapshotKey(row.library_id, row.account_name, guildRow.guild_key);
-              const commands = (commandsByGuild.get(guildKey) || [])
-                .sort((left, right) =>
-                  String(left.display_name).localeCompare(String(right.display_name), 'en', { sensitivity: 'base' })
-                  || String(left.command_name).localeCompare(String(right.command_name), 'en', { sensitivity: 'base' })
-                  || String(left.command_id).localeCompare(String(right.command_id)))
-                .map(commandRow => {
-                  const commandKey = commandSnapshotKey(row.library_id, row.account_name, guildRow.guild_key, commandRow.command_id);
-                  const messages = (messagesByCommand.get(commandKey) || [])
-                    .sort((left, right) => {
-                      const leftOrder = left.display_order === null || left.display_order === undefined ? Infinity : Number(left.display_order);
-                      const rightOrder = right.display_order === null || right.display_order === undefined ? Infinity : Number(right.display_order);
-                      return leftOrder - rightOrder || String(left.message_id).localeCompare(String(right.message_id));
-                    })
-                    .map((messageRow, index) => ({
-                      id: messageRow.message_id,
-                      name: messageRow.name ?? null,
-                      displayName: messageRow.name || `Message ${index + 1}`,
-                      text: messageRow.text ?? '',
-                      displayOrder: numberOrNull(messageRow.display_order),
-                      variant: messageRow.variant || 'ALL',
-                      locked: booleanValue(messageRow.locked),
-                      enabled: booleanValue(messageRow.enabled),
-                      inSchedule: booleanValue(messageRow.used_in_schedule),
-                      usage: {
-                        used: Number(messageRow.use_count || 0) > 0 || (messageRow.last_used_at !== null && messageRow.last_used_at !== undefined),
-                        useCount: numberOrNull(messageRow.use_count) ?? 0,
-                        lastUsedAt: numberOrNull(messageRow.last_used_at),
-                        lastUsedParamText: messageRow.last_used_param_text ?? null,
-                      },
-                    }));
-                  return {
-                    id: commandRow.command_id,
-                    name: commandRow.command_name,
-                    displayName: commandRow.display_name,
-                    outputChannel: commandRow.output_channel || 'Guild',
-                    runAt: commandRow.run_at || 'ON_DEMAND',
-                    enabled: booleanValue(commandRow.enabled),
-                    paused: booleanValue(commandRow.paused),
-                    scheduleMode: commandRow.schedule_mode ?? null,
-                    scheduleEventDate: commandRow.schedule_event_date ?? null,
-                    scheduleRecurrence: commandRow.schedule_recurrence ?? null,
-                    scheduleSpecialPattern: commandRow.schedule_special_pattern ?? null,
-                    schedule: parseJson(commandRow.schedule_json),
-                    settings: {
-                      reminderMinutes: numberOrNull(commandRow.reminder_minutes),
-                      reminderRetryMinutes: numberOrNull(commandRow.reminder_retry_minutes),
-                      autoPopulateOnZone: booleanValue(commandRow.auto_populate_on_zone),
-                      autoPopulateCooldownMinutes: numberOrNull(commandRow.auto_populate_cooldown_minutes),
-                      openStatusPanelOnRun: booleanValue(commandRow.open_status_panel_on_run),
-                      populateSound: commandRow.populate_sound ?? null,
-                      shareGuildOfficerCooldowns: booleanValue(commandRow.share_guild_officer_cooldowns),
-                      condensedDateTime: booleanValue(commandRow.condensed_date_time),
-                    },
-                    usage: {
-                      lastUsedAt: numberOrNull(commandRow.last_used_at),
-                      lastUsedGuildIndex: numberOrNull(commandRow.last_used_guild_index),
-                      lastUsedParamText: commandRow.last_used_param_text ?? null,
-                      lastAutoPopulateSentAtByZone: parseJson(commandRow.auto_populate_sent_by_zone) ?? {},
-                      observedChatCooldowns: parseJson(commandRow.observed_chat_cooldowns) ?? {},
-                    },
-                    messages,
-                  };
-                });
-              return {
-                key: guildRow.guild_key,
-                name: guildRow.guild_name,
-                guildIndex: numberOrNull(guildRow.guild_index),
-                timeZone: guildRow.time_zone ?? null,
-                commands,
-              };
-            });
-          if (guildFilter && !guilds.length) return null;
-          return {
-            account: accountName,
-            source: {
-              libraryId: row.library_id,
-              name: source.name,
-              updatedAt: row.updated_at,
-            },
-            settings: {
-              defaultGuildIndex: numberOrNull(row.default_guild_index),
-              revertChatSeconds: numberOrNull(row.revert_chat_seconds),
-              schedulingTimeZone: row.scheduling_time_zone ?? null,
-              scheduledSendingEnabled: row.scheduled_sending_enabled === null || row.scheduled_sending_enabled === undefined
-                ? null
-                : booleanValue(row.scheduled_sending_enabled),
-            },
-            guilds,
-          };
-        })
-        .filter(Boolean);
-      return { accounts };
+      return readGuildFromPool(pool, id);
+    },
+    async upsertGuildCommands(guildId, payload) {
+      const id = normalizeGuildId(guildId);
+      const parsed = normalizeCommandPayload(payload);
+      const pool = await ready();
+      return exclusive(`guild:${id}`, async () => {
+        const timestamp = new Date(now()).toISOString();
+        await withTransaction(pool, async connection => {
+          const [guildRows] = await connection.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?`, [id]);
+          const existingGuild = guildRows[0];
+          const guildName = parsed.guildName === undefined ? existingGuild?.guild_name ?? null : parsed.guildName;
+          if (existingGuild) {
+            await connection.execute(`UPDATE \`${GUILDS_TABLE}\` SET guild_name = ?, updated_at = ? WHERE guild_id = ?`, [guildName, timestamp, id]);
+          } else {
+            await connection.execute(`INSERT INTO \`${GUILDS_TABLE}\` (guild_id, guild_name, updated_at) VALUES (?, ?, ?)`, [id, guildName, timestamp]);
+          }
+          for (const command of parsed.commands) {
+            const key = commandKey(id, command.id);
+            const [commandRows] = await connection.execute(`SELECT * FROM \`${COMMANDS_TABLE}\` WHERE command_key = ?`, [key]);
+            const existing = commandRows[0];
+            const merged = {
+              command_name: command.name === undefined ? existing?.command_name ?? null : command.name,
+              display_name: command.displayName === undefined ? existing?.display_name ?? null : command.displayName,
+              output_channel: command.outputChannel === undefined ? existing?.output_channel ?? null : command.outputChannel,
+              run_at: command.runAt === undefined ? existing?.run_at ?? null : command.runAt,
+              settings_json: command.settings === undefined ? existing?.settings_json ?? null : command.settings,
+              schedule_json: command.schedule === undefined ? existing?.schedule_json ?? null : command.schedule,
+            };
+            if (existing) {
+              await connection.execute(
+                `UPDATE \`${COMMANDS_TABLE}\` SET command_name = ?, display_name = ?, output_channel = ?, run_at = ?, settings_json = ?, schedule_json = ?, updated_at = ? WHERE command_key = ?`,
+                [merged.command_name, merged.display_name, merged.output_channel, merged.run_at, merged.settings_json, merged.schedule_json, timestamp, key],
+              );
+            } else {
+              await connection.execute(
+                `INSERT INTO \`${COMMANDS_TABLE}\` (command_key, guild_id, command_id, command_name, display_name, output_channel, run_at, settings_json, schedule_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [key, id, command.id, merged.command_name, merged.display_name, merged.output_channel, merged.run_at, merged.settings_json, merged.schedule_json, timestamp],
+              );
+            }
+            if (command.messages !== undefined) {
+              await connection.execute(`DELETE FROM \`${MESSAGES_TABLE}\` WHERE guild_id = ? AND command_id = ?`, [id, command.id]);
+              for (const message of command.messages) {
+                await connection.execute(
+                  `INSERT INTO \`${MESSAGES_TABLE}\` (message_key, guild_id, command_id, message_id, name, display_order, text, variant, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                  [messageKey(id, command.id, message.id), id, command.id, message.id, message.name ?? null, message.displayOrder ?? null, message.text, message.variant ?? null, timestamp],
+                );
+              }
+            }
+          }
+        });
+        return readGuildFromPool(pool, id);
+      });
     },
   };
 }
