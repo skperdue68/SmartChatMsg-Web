@@ -84,6 +84,21 @@ The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name
 
 For GuildSync integration, GuildSync can connect to the `SmartChatMsg` database on the same MariaDB server and read the `smartchatmsg_library` table (for example, `kind = 'export'` rows contain validated event-export JSON in `content`). Keep `password_hash` and `password_salt` private. GuildSync-side support is separate and is not changed by this repository.
 
+GuildSync can check readiness with `GET /api/integration/status` on the SmartChatMsg server before using the database:
+
+```json
+{
+  "database": {
+    "enabled": true,
+    "ready": true,
+    "name": "SmartChatMsg",
+    "table": "smartchatmsg_library"
+  }
+}
+```
+
+`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and `smartchatmsg_library` schema usable. With file storage, both values are false. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API.
+
 ## Migrating a legacy schedule
 
 Open the file and select the account, guild and event. Enter the actual activity date and time at the top of the event editor, review its recurrence and weekday override, and click **Apply event settings**. The highlighted legacy panel offers **Review and convert this event**. Review its periods and selected messages, then confirm. If the old event used several helper commands, select the actual parent event in **Combine & transfer**, select only its related helpers, and review the combined result. Source schedules are archived and backed up, not silently deleted. Load a latest snapshot before export if ESO has updated usage since opening the file. Download the Lua, close ESO, back up the current file and replace it.

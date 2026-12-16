@@ -13,6 +13,7 @@ test('enabled database store creates the SmartChatMsg database and schema, then 
   const mysql = createFakeMysql();
   const store = makeStore(mysql);
   await store.ready();
+  assert.equal(await store.check(), true);
   assert.match(mysql.state.bootstrapQueries[0], /^CREATE DATABASE IF NOT EXISTS `SmartChatMsg`/);
   assert.ok(mysql.state.databases.has(DEFAULT_DATABASE_NAME));
   const database = mysql.state.databases.get(DEFAULT_DATABASE_NAME);
@@ -198,9 +199,19 @@ test('the library HTTP API uses the database backend when the toggle is enabled'
     const files = (await (await fetch(root + '/api/library')).json()).files;
     assert.deepEqual(files.map(entry => entry.name), ['Saved to database']);
     assert.equal(await (await fetch(root + '/api/library/' + file.id)).text(), lua);
+    const statusResponse = await fetch(root + '/api/integration/status');
+    assert.equal(statusResponse.status, 200);
+    assert.deepEqual(await statusResponse.json(), { database: { enabled: true, ready: true, name: 'SmartChatMsg', table: LIBRARY_TABLE } });
+    const wrongMethod = await fetch(root + '/api/integration/status', { method: 'POST' });
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.get('allow'), 'GET, HEAD');
     const removed = await fetch(root + '/api/library/' + file.id, { method: 'DELETE', headers: { origin: root, 'content-type': 'application/json' }, body: JSON.stringify({ password: '' }) });
     assert.equal(removed.status, 200);
     assert.deepEqual(await (await fetch(root + '/api/library')).json(), { files: [] });
+    mysql.state.databases.get('SmartChatMsg').tables.delete(LIBRARY_TABLE);
+    const missingTable = await fetch(root + '/api/integration/status');
+    assert.equal(missingTable.status, 200);
+    assert.deepEqual(await missingTable.json(), { database: { enabled: true, ready: false, name: 'SmartChatMsg', table: LIBRARY_TABLE } });
     for (const config of mysql.state.connectionConfigs) assert.equal(config.host, 'db.local');
     for (const config of mysql.state.poolConfigs) {
       assert.equal(config.host, 'db.local');
@@ -208,6 +219,23 @@ test('the library HTTP API uses the database backend when the toggle is enabled'
       assert.equal(config.database, 'SmartChatMsg');
       assert.equal(config.connectionLimit, 4);
     }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('the integration status endpoint reports file storage when the database toggle is off', async () => {
+  const server = createServer();
+  await server.ready;
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const root = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const response = await fetch(root + '/api/integration/status');
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { database: { enabled: false, ready: false, name: 'SmartChatMsg', table: LIBRARY_TABLE } });
+    const head = await fetch(root + '/api/integration/status', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

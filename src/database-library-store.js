@@ -17,6 +17,7 @@ const DATABASE_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const METADATA_COLUMNS = 'id, name, kind, bytes, created_at, updated_at, password_hash, password_salt';
 const SELECT_METADATA = `SELECT ${METADATA_COLUMNS} FROM \`${LIBRARY_TABLE}\` WHERE id = ?`;
 const SELECT_CONTENT = `SELECT ${METADATA_COLUMNS}, content FROM \`${LIBRARY_TABLE}\` WHERE id = ?`;
+const SELECT_PROBE = `SELECT ${METADATA_COLUMNS}, content FROM \`${LIBRARY_TABLE}\` LIMIT 0`;
 
 export const LIBRARY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${LIBRARY_TABLE}\` (
   \`id\` CHAR(64) NOT NULL,
@@ -109,6 +110,11 @@ export function createDatabaseLibraryStore({
       if (!pending) return;
       const pool = await pending.catch(() => null);
       await pool?.end?.().catch(() => {});
+    },
+    async check() {
+      const pool = await ready();
+      await pool.execute(SELECT_PROBE);
+      return true;
     },
     async list() {
       const pool = await ready();

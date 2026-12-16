@@ -22,6 +22,10 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       const others = rows.filter(row => row.id !== params[0]);
       return [[{ count: String(others.length), total: String(others.reduce((total, row) => total + Number(row.bytes), 0)) }], []];
     }
+    if (/^SELECT .* FROM `smartchatmsg_library` LIMIT 0$/i.test(normalized)) {
+      if (!table) throw Object.assign(Error('Table does not exist'), { code: 'ER_NO_SUCH_TABLE' });
+      return [[], []];
+    }
     if (/^SELECT .* FROM `smartchatmsg_library` WHERE id = \?$/i.test(normalized)) {
       const row = table?.get(params[0]);
       return [row ? [{ ...row }] : [], []];

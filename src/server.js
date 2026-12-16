@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
 import { createLibraryStore } from './library-store.js';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LibraryError } from './library-core.js';
-import { createDatabaseLibraryStore, DEFAULT_DATABASE_NAME } from './database-library-store.js';
+import { createDatabaseLibraryStore, DEFAULT_DATABASE_NAME, LIBRARY_TABLE } from './database-library-store.js';
 const MAX_REQUEST_BYTES = 40 * 1024 * 1024 + 16384;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const paths = {
@@ -42,6 +42,12 @@ export function createServer(options={}) {
   const library = config.databaseEnabled
     ? createDatabaseLibraryStore({...config.database,maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes,mysql:options.mysql})
     : createLibraryStore(config.libraryDir,{maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes});
+  const databaseStatus = async () => {
+    const status = { enabled: config.databaseEnabled, ready: false, name: config.database.database, table: LIBRARY_TABLE };
+    if (!config.databaseEnabled) return status;
+    try { await library.check(); status.ready = true; } catch { /* database is enabled but not usable */ }
+    return status;
+  };
   let activeUploads=0;
   const publicHost=config.publicOrigin?new URL(config.publicOrigin).host.toLowerCase():null;
   const handle = async (req, res) => {
@@ -54,7 +60,7 @@ export function createServer(options={}) {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       return res.end('Bad request.');
     }
-    const api = path === '/api/library' || path.startsWith('/api/library/');
+    const api = path === '/api/library' || path.startsWith('/api/library/') || path === '/api/integration/status';
     const json = (status, value, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify(value));
@@ -94,7 +100,8 @@ export function createServer(options={}) {
           if(path.endsWith('/load')){const id=path.slice('/api/library/'.length,-'/load'.length),record=await library.describe(id),content=await library.load(id,{password:body.password??''});res.writeHead(200,{'Content-Type':record.kind==='export'?'application/json; charset=utf-8':'text/plain; charset=utf-8','Content-Length':content.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(content);}
           return json(201, {file:await library.save(body.name, body.kind==='export'?JSON.stringify(body.bundle):body.lua, {overwrite:body.overwrite??false,password:body.password??'',kind:body.kind??'configuration'})});
         }
-        if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, {error:'Method not allowed.'}, {Allow:path === '/api/library' ? 'GET, HEAD, POST' : 'GET, HEAD, DELETE'});
+        if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, {error:'Method not allowed.'}, {Allow:path === '/api/library' ? 'GET, HEAD, POST' : path === '/api/integration/status' ? 'GET, HEAD' : 'GET, HEAD, DELETE'});
+        if (path === '/api/integration/status') return json(200, {database:await databaseStatus()});
         if (path === '/api/library') return json(200, {files:await library.list()});
         const id=path.slice('/api/library/'.length),record=await library.describe(id);
         const lua = await library.load(id);
