@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { createLibraryStore, LibraryError, DEFAULT_MAX_FILES, DEFAULT_MAX_BYTES } from './library-store.js';
+import { createLibraryStore } from './library-store.js';
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LibraryError } from './library-core.js';
+import { createDatabaseLibraryStore, DEFAULT_DATABASE_NAME } from './database-library-store.js';
 const MAX_REQUEST_BYTES = 40 * 1024 * 1024 + 16384;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const paths = {
@@ -21,11 +23,25 @@ export function readConfig(env=process.env){
  if(!Number.isInteger(port)||port<1||port>65535)throw Error('PORT must be 1-65535.');
  if(env.PUBLIC_ORIGIN){const value=new URL(env.PUBLIC_ORIGIN);if(!['http:','https:'].includes(value.protocol)||value.username||value.password||value.pathname!=='/'||value.search||value.hash)throw Error('PUBLIC_ORIGIN must be an HTTP(S) origin without a path or credentials.');publicOrigin=value.origin;}
  const positive=(name,fallback)=>{if(env[name]===undefined||env[name]==='')return fallback;const value=Number(env[name]);if(!Number.isSafeInteger(value)||value<1)throw Error(`${name} must be a positive whole number.`);return value;};
- return {host,port,publicOrigin,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4)};
+ const flag=(name,fallback)=>{if(env[name]===undefined||env[name]==='')return fallback;const value=String(env[name]).trim().toLowerCase();if(['true','1','yes','on'].includes(value))return true;if(['false','0','no','off'].includes(value))return false;throw Error(`${name} must be true or false.`);};
+ const databaseEnabled=flag('SMARTCHATMSG_DB_ENABLED',false);
+ const databasePort=Number(env.MARIADB_PORT||3306);
+ if(!Number.isInteger(databasePort)||databasePort<1||databasePort>65535)throw Error('MARIADB_PORT must be 1-65535.');
+ const databaseUser=env.MARIADB_USER||'';
+ if(databaseEnabled&&!databaseUser)throw Error('MARIADB_USER is required when SMARTCHATMSG_DB_ENABLED is enabled.');
+ return {host,port,publicOrigin,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
 }
 export function createServer(options={}) {
-  const config=readConfig({HOST:options.host,PORT:options.port,PUBLIC_ORIGIN:options.publicOrigin,LIBRARY_DIR:options.libraryDir,LIBRARY_MAX_FILES:options.libraryMaxFiles,LIBRARY_MAX_BYTES:options.libraryMaxBytes,MAX_CONCURRENT_UPLOADS:options.maxConcurrentUploads});
-  const library = createLibraryStore(config.libraryDir,{maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes});
+  const config=readConfig({
+    HOST:options.host,PORT:options.port,PUBLIC_ORIGIN:options.publicOrigin,LIBRARY_DIR:options.libraryDir,
+    LIBRARY_MAX_FILES:options.libraryMaxFiles,LIBRARY_MAX_BYTES:options.libraryMaxBytes,MAX_CONCURRENT_UPLOADS:options.maxConcurrentUploads,
+    SMARTCHATMSG_DB_ENABLED:options.databaseEnabled,
+    MARIADB_HOST:options.database?.host,MARIADB_PORT:options.database?.port,MARIADB_USER:options.database?.user,
+    MARIADB_PASSWORD:options.database?.password,MARIADB_CONNECTION_LIMIT:options.database?.connectionLimit,
+  });
+  const library = config.databaseEnabled
+    ? createDatabaseLibraryStore({...config.database,maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes,mysql:options.mysql})
+    : createLibraryStore(config.libraryDir,{maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes});
   let activeUploads=0;
   const publicHost=config.publicOrigin?new URL(config.publicOrigin).host.toLowerCase():null;
   const handle = async (req, res) => {
@@ -113,7 +129,7 @@ export function createServer(options={}) {
   };
   // Security: never let an unexpected error in a request handler become an unhandled
   // rejection, which would crash the process for every user.
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     handle(req, res).catch(() => {
       try {
         if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
@@ -121,6 +137,10 @@ export function createServer(options={}) {
       } catch { /* connection already gone */ }
     });
   });
+  server.ready = library.ready ? library.ready() : Promise.resolve();
+  server.ready.catch(() => {});
+  server.on('close', () => { if (library.close) library.close().catch(() => {}); });
+  return server;
 }
 if (
   process.argv[1] &&
@@ -129,7 +149,11 @@ if (
   if(existsSync(resolve(process.cwd(),'.env')))process.loadEnvFile(resolve(process.cwd(),'.env'));
   const config=readConfig();
   const server=createServer(config);
+  try { await server.ready; } catch (error) {
+    console.error('Failed to initialize the database library: ' + error.message);
+    process.exit(1);
+  }
   // Cut off clients that drip headers or bodies to hold connections (and upload buffers) open.
   server.headersTimeout=30000;server.requestTimeout=120000;
-  server.listen(config.port,config.host,()=>console.log(`SmartChatMsg Web listening on ${config.host}:${config.port}${config.publicOrigin?' / public URL: '+config.publicOrigin:''}`));
+  server.listen(config.port,config.host,()=>console.log(`SmartChatMsg Web listening on ${config.host}:${config.port}${config.publicOrigin?' / public URL: '+config.publicOrigin:''}${config.databaseEnabled?' / library: MariaDB database '+config.database.database:''}`));
 }

@@ -8,7 +8,7 @@ This branch implements the event timeline redesign and requires the matching Sma
 
 ## Run
 
-Requires Node 22 or newer. The server has no runtime package dependencies.
+Requires Node 22 or newer. File storage mode has no runtime package dependencies. The optional database backend uses `mysql2`, installed by `npm install`.
 
 ```sh
 npm start
@@ -65,6 +65,25 @@ If Node runs in a container or the proxy is on another machine, set `HOST=0.0.0.
 
 The public deployment includes an optional shared configuration library without logins. Save to server explicitly uploads the complete Lua configuration, including account names, locked content and runtime history. Unprotected configurations and event exports are publicly readable. Protected full configurations require their password to load. Hostnames and Origin headers must match the configured public origin or the local workspace. `.env` is ignored by Git.
 
+## Optional MariaDB database backend
+
+Shared library storage uses local files under `LIBRARY_DIR` by default. To store library records in MariaDB instead, set `SMARTCHATMSG_DB_ENABLED=true` in `.env` and provide the connection settings. The toggle defaults off, so existing installations and the library API behave the same until you enable it.
+
+```dotenv
+SMARTCHATMSG_DB_ENABLED=true
+MARIADB_HOST=127.0.0.1
+MARIADB_PORT=3306
+MARIADB_USER=smartchatmsg
+MARIADB_PASSWORD=YOUR_DATABASE_PASSWORD
+# MARIADB_CONNECTION_LIMIT=10
+```
+
+`MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_USER`, `MARIADB_PASSWORD` and `MARIADB_CONNECTION_LIMIT` use the same names as GuildSync. The database name is always `SmartChatMsg`, so GuildSync can connect to the same database without an extra name setting. On startup with the toggle enabled, the server connects without selecting a database, runs a `CREATE DATABASE IF NOT EXISTS` statement for `SmartChatMsg` and creates the library table if missing. The MariaDB account needs permission to create the database and table. If startup cannot initialize the database, the server logs the error and exits.
+
+The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name), `name`, `kind` (`configuration` or `export`), `content` (validated Lua or normalized event-export JSON), `bytes`, `created_at`, `updated_at`, `password_hash` and `password_salt`. Listing, loading, overwriting, deleting, passwords, quotas, throttling and validation work the same as file storage. Existing files in `LIBRARY_DIR` are not imported automatically; save entries again after enabling the database if you need them there. `npm run library:reset-password` uses the same `.env` and updates the database record when the toggle is enabled.
+
+For GuildSync integration, GuildSync can connect to the `SmartChatMsg` database on the same MariaDB server and read the `smartchatmsg_library` table (for example, `kind = 'export'` rows contain validated event-export JSON in `content`). Keep `password_hash` and `password_salt` private. GuildSync-side support is separate and is not changed by this repository.
+
 ## Migrating a legacy schedule
 
 Open the file and select the account, guild and event. Enter the actual activity date and time at the top of the event editor, review its recurrence and weekday override, and click **Apply event settings**. The highlighted legacy panel offers **Review and convert this event**. Review its periods and selected messages, then confirm. If the old event used several helper commands, select the actual parent event in **Combine & transfer**, select only its related helpers, and review the combined result. Source schedules are archived and backed up, not silently deleted. Load a latest snapshot before export if ESO has updated usage since opening the file. Download the Lua, close ESO, back up the current file and replace it.
@@ -87,7 +106,7 @@ The server stores records in `data/shared-library` by default, excluded from Git
 
 Because the library has no logins, it is limited to protect the server: at most `LIBRARY_MAX_FILES` entries (default 500) and `LIBRARY_MAX_BYTES` in total (default 1 GiB), at most `MAX_CONCURRENT_UPLOADS` uploads being received at once (default 4, extra uploads get `503`), and an entry's overwrite password is locked against further guesses after 5 consecutive failures (30 seconds, doubling up to 15 minutes; held in memory, so a restart clears it). Raise the limits in `.env` if your guild needs more. Consider also adding request rate limiting at your reverse proxy.
 
-Uploads accept Lua files up to 20 MiB. If Nginx Proxy Manager rejects larger uploads, set `client_max_body_size 40m;` in the proxy host's Advanced configuration. After pulling the update, restart your service with `sudo systemctl restart scm-web`. No new runtime dependencies are required.
+Uploads accept Lua files up to 20 MiB. If Nginx Proxy Manager rejects larger uploads, set `client_max_body_size 40m;` in the proxy host's Advanced configuration. After pulling the update, restart your service with `sudo systemctl restart scm-web`. If you enable the optional database backend, run `npm install` once so the `mysql2` driver is available.
 
 ## Rotating activities
 
@@ -258,7 +277,8 @@ npm run library:reset-password -- "Saved configuration name"
 sudo systemctl start scm-web
 ```
 
-The command reads `.env` and uses the same `LIBRARY_DIR` as the server. Enter and
+The command reads `.env` and uses the same `LIBRARY_DIR` as the server, or the
+`SmartChatMsg` database when `SMARTCHATMSG_DB_ENABLED` is enabled. Enter and
 confirm a new password at the hidden terminal prompts. The old password is not
 required. Use the exact library name (case does not matter), not a downloaded Lua
 filename. This also works for saved event exports. Only password protection is
