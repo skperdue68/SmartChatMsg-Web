@@ -597,6 +597,7 @@ async function relevantSettingsAndMigration() {
  const rejected=fixture();delete rejected.Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha.schedule.timelineVersion;
  const loaded=await open(fixture());try{
  await loaded.page.locator('#open').setInputFiles({name:'old.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(rejected))});
+ await loaded.page.waitForFunction(()=>/unsupported schedule format.*not converted/i.test(document.querySelector('#status')?.textContent||''));
  assert.match(await loaded.page.locator('#status').textContent(),/unsupported schedule format.*not converted/i);
  assert.equal(await loaded.page.locator('#migration-panel').count(),0);assert.equal(await loaded.page.locator('#convert-legacy').count(),0);
  assert.equal((await downloadData(loaded.page)).Default['@fixture'].$AccountWide.commandGuildSettings['command-one'].alpha.schedule.timelineVersion,1);
