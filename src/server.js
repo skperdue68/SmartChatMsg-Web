@@ -60,7 +60,7 @@ export function createServer(options={}) {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       return res.end('Bad request.');
     }
-    const api = path === '/api/library' || path.startsWith('/api/library/') || path === '/api/integration/status';
+    const api = path === '/api/library' || path.startsWith('/api/library/') || path === '/api/integration/status' || path === '/api/integration/commands';
     const json = (status, value, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify(value));
@@ -100,8 +100,17 @@ export function createServer(options={}) {
           if(path.endsWith('/load')){const id=path.slice('/api/library/'.length,-'/load'.length),record=await library.describe(id),content=await library.load(id,{password:body.password??''});res.writeHead(200,{'Content-Type':record.kind==='export'?'application/json; charset=utf-8':'text/plain; charset=utf-8','Content-Length':content.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(content);}
           return json(201, {file:await library.save(body.name, body.kind==='export'?JSON.stringify(body.bundle):body.lua, {overwrite:body.overwrite??false,password:body.password??'',kind:body.kind??'configuration'})});
         }
-        if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, {error:'Method not allowed.'}, {Allow:path === '/api/library' ? 'GET, HEAD, POST' : path === '/api/integration/status' ? 'GET, HEAD' : 'GET, HEAD, DELETE'});
+        if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, {error:'Method not allowed.'}, {Allow:path === '/api/library' ? 'GET, HEAD, POST' : path.startsWith('/api/library/') ? 'GET, HEAD, DELETE' : 'GET, HEAD'});
         if (path === '/api/integration/status') return json(200, {database:await databaseStatus()});
+        if (path === '/api/integration/commands') {
+          if (!config.databaseEnabled) return json(503, {error:'The database backend is not enabled.'});
+          const query = new URL(req.url, 'http://localhost').searchParams;
+          try {
+            return json(200, await library.guildSyncData({account:query.get('account') ?? undefined, guild:query.get('guild') ?? undefined}));
+          } catch {
+            return json(503, {error:'GuildSync data is not available.'});
+          }
+        }
         if (path === '/api/library') return json(200, {files:await library.list()});
         const id=path.slice('/api/library/'.length),record=await library.describe(id);
         const lua = await library.load(id);
