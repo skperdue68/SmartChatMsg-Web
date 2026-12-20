@@ -85,7 +85,7 @@ The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name
 The server also creates three guild-level tables for GuildSync:
 
 - `smartchatmsg_guilds`: `guild_id` (GuildSync guild ID), optional `guild_name`, `updated_at`.
-- `smartchatmsg_commands`: `guild_id`, `command_id`, optional `command_name`, `display_name`, `output_channel`, `run_at`, `settings_json`, `schedule_json`, `updated_at`.
+- `smartchatmsg_commands`: `guild_id`, `command_id`, `command_name`, optional `display_name`, `output_channel`, `run_at`, `settings_json`, `schedule_json`, `updated_at`.
 - `smartchatmsg_messages`: `guild_id`, `command_id`, `message_id`, optional `name`, `display_order`, `text`, `variant`, `updated_at`.
 
 Commands and messages are stored per GuildSync guild ID, not per account. The tables hold only command and message definitions; message usage, cooldowns and other per-user status stay on the GuildSync side. Saving a library configuration does not change these tables. GuildSync fills and updates them through the upsert API below. Keep `password_hash` and `password_salt` private. GuildSync-side file writing is separate and is not changed by this repository.
@@ -109,7 +109,7 @@ GuildSync can check readiness with `GET /api/integration/status` on the SmartCha
 
 `GET /api/integration/commands?guildId=GUILD_ID` returns the stored commands and messages for one guild as JSON. `PUT /api/integration/commands?guildId=GUILD_ID` upserts commands and messages for that guild. Both endpoints use the same Host and Origin rules as the library API, return `503` when the database backend is off or its tables are unavailable, and return `400` when `guildId` or the payload is invalid. `GET` returns `404` for an unknown guild. The `PUT` request needs a matching `Origin` header and `Content-Type: application/json`, and allows `GET`, `HEAD` and `PUT` methods.
 
-The `PUT` body has `guildName` (optional text or null) and a `commands` array. Each command has an `id` and optional `name`, `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message has an `id`, required `text`, and optional `name`, `displayOrder` and `variant`. A command that already exists is updated only with the fields sent; omitted fields stay unchanged. When a command includes `messages`, that command's message list is replaced by the sent list; an empty list clears it. Commands not included in the request stay in the database. Unknown fields are ignored.
+The `PUT` body has `guildName` (optional text or null) and a `commands` array. Each command requires `id` and `name`, and has optional `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message has an `id`, required `text`, and optional `name`, `displayOrder` and `variant`. A command that already exists is updated only with the fields sent; omitted fields stay unchanged. When a command includes `messages`, that command's message list is replaced by the sent list; an empty list clears it. Commands not included in the request stay in the database. Unknown fields are ignored.
 
 Example `PUT` body:
 

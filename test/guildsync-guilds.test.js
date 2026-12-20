@@ -60,6 +60,7 @@ test('database creates guild command tables without extracting per-account data 
   for (const table of GUILDSYNC_TABLES) assert.ok(database.tables.has(table), `${table} was created`);
   assert.equal(SCHEMA_SQL_STATEMENTS.length, 4);
   assert.match(database.schemas.get(GUILDS_TABLE), /`guild_id` VARCHAR\(191\) NOT NULL/);
+  assert.match(database.schemas.get(COMMANDS_TABLE), /`command_name` VARCHAR\(500\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /UNIQUE KEY `smartchatmsg_commands_key` \(`command_key`\)/);
   assert.match(database.schemas.get(MESSAGES_TABLE), /`text` LONGTEXT NOT NULL/);
   assert.equal(await store.check(), true);
@@ -112,7 +113,7 @@ test('guild commands upsert updates records, replaces only sent message lists an
 
   const updated = await store.upsertGuildCommands('1234567890', {
     commands: [
-      { id: 'cmd-tours', displayName: 'Tours Updated' },
+      { id: 'cmd-tours', name: 'tours', displayName: 'Tours Updated' },
       { id: 'cmd-new', name: 'new', messages: [{ id: 'm-new', text: 'New message' }] },
     ],
   });
@@ -127,7 +128,7 @@ test('guild commands upsert updates records, replaces only sent message lists an
   assert.deepEqual(added.messages, [{ id: 'm-new', name: null, text: 'New message', displayOrder: null, variant: null }]);
 
   const cleared = await store.upsertGuildCommands('1234567890', {
-    commands: [{ id: 'cmd-new', messages: [] }],
+    commands: [{ id: 'cmd-new', name: 'new', messages: [] }],
   });
   assert.deepEqual(cleared.commands.find(command => command.id === 'cmd-new').messages, []);
   assert.equal(cleared.commands.find(command => command.id === 'cmd-tours').messages.length, 2);
@@ -148,10 +149,11 @@ test('guild upsert validates guild ids and command/message payloads before writi
   await assert.rejects(() => store.upsertGuildCommands('', { commands: [] }), error => error.status === 400 && /guildId/.test(error.message));
   await assert.rejects(() => store.upsertGuildCommands('x'.repeat(192), { commands: [] }), error => error.status === 400);
   await assert.rejects(() => store.upsertGuildCommands('1', { commands: 'bad' }), error => error.status === 400 && /commands array/.test(error.message));
-  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a' }, { id: 'a' }] }), error => error.status === 400 && /Duplicate command/.test(error.message));
-  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', messages: [{ id: 'm', text: 'x' }, { id: 'm', text: 'y' }] }] }), error => error.status === 400 && /Duplicate message/.test(error.message));
-  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', settings: [] }] }), error => error.status === 400 && /settings/.test(error.message));
-  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', messages: [{ id: 'm', text: 'x', displayOrder: 0 }] }] }), error => error.status === 400 && /displayOrder/.test(error.message));
+  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'no-name' }] }), error => error.status === 400 && /Command name/.test(error.message));
+  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', name: 'a' }, { id: 'a', name: 'b' }] }), error => error.status === 400 && /Duplicate command/.test(error.message));
+  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', name: 'a', messages: [{ id: 'm', text: 'x' }, { id: 'm', text: 'y' }] }] }), error => error.status === 400 && /Duplicate message/.test(error.message));
+  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', name: 'a', settings: [] }] }), error => error.status === 400 && /settings/.test(error.message));
+  await assert.rejects(() => store.upsertGuildCommands('1', { commands: [{ id: 'a', name: 'a', messages: [{ id: 'm', text: 'x', displayOrder: 0 }] }] }), error => error.status === 400 && /displayOrder/.test(error.message));
   assert.equal(mysql.state.databases.has('SmartChatMsg'), false, 'validation rejects before opening a connection');
 });
 
@@ -196,9 +198,10 @@ test('the guild command HTTP API reads and upserts by guildId with filters and s
       method: 'PUT', headers: { origin: root, 'content-type': 'application/json' }, body: '{',
     });
     assert.equal(invalidJson.status, 400);
-    assert.equal((await put('111', { commands: [{ id: 'cmd-tours', settings: [] }] })).status, 400);
+    assert.equal((await put('111', { commands: [{ id: 'cmd-tours', name: 'tours', settings: [] }] })).status, 400);
+    assert.equal((await put('111', { commands: [{ id: 'cmd-tours' }] })).status, 400);
 
-    const upserted = await put('111', { commands: [{ id: 'cmd-tours', displayName: 'Updated again', messages: [] }] });
+    const upserted = await put('111', { commands: [{ id: 'cmd-tours', name: 'tours', displayName: 'Updated again', messages: [] }] });
     assert.equal(upserted.status, 200);
     const updatedBody = await upserted.json();
     assert.equal(updatedBody.guild.guildName, 'Alpha');

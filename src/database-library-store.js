@@ -51,7 +51,7 @@ export const COMMANDS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${COMMANDS_TABL
   \`command_key\` CHAR(64) NOT NULL,
   \`guild_id\` VARCHAR(191) NOT NULL,
   \`command_id\` VARCHAR(500) NOT NULL,
-  \`command_name\` VARCHAR(500) NULL,
+  \`command_name\` VARCHAR(500) NOT NULL,
   \`display_name\` VARCHAR(500) NULL,
   \`output_channel\` VARCHAR(64) NULL,
   \`run_at\` VARCHAR(32) NULL,
@@ -188,7 +188,7 @@ const normalizeCommandPayload = payload => {
     }
     return {
       id,
-      name: optionalText(entry.name, 'Command name', 500),
+      name: checkText(entry.name, 'Command name', 500),
       displayName: optionalText(entry.displayName, 'Command display name', 500),
       outputChannel: optionalText(entry.outputChannel, 'Output channel', 64),
       runAt: optionalText(entry.runAt, 'Run mode', 32),
@@ -435,7 +435,7 @@ export function createDatabaseLibraryStore({
             const [commandRows] = await connection.execute(`SELECT * FROM \`${COMMANDS_TABLE}\` WHERE command_key = ?`, [key]);
             const existing = commandRows[0];
             const merged = {
-              command_name: command.name === undefined ? existing?.command_name ?? null : command.name,
+              command_name: command.name,
               display_name: command.displayName === undefined ? existing?.display_name ?? null : command.displayName,
               output_channel: command.outputChannel === undefined ? existing?.output_channel ?? null : command.outputChannel,
               run_at: command.runAt === undefined ? existing?.run_at ?? null : command.runAt,
