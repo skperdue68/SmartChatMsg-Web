@@ -1,3 +1,5 @@
+import {editorPublisherConfiguration} from './editor-publisher-auth.js';
+import {createEditorPublicationRoutes} from './editor-publication-routes.js';
 import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -10,6 +12,9 @@ import { integrationConfiguration, authorizeIntegrationRequest } from './integra
 const MAX_REQUEST_BYTES = 40 * 1024 * 1024 + 16384;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const paths = {
+  "/editor-publication.js": ["editor-publication.js", "text/javascript"],
+  "/publication-proposal.js": ["../src/editor-publication-proposal.js", "text/javascript"],
+  "/shared-definitions.js": ["../src/shared-definitions.js", "text/javascript"],
   "/": ["index.html", "text/html"],
   "/style.css": ["style.css", "text/css"],
   "/app.js": ["app.js", "text/javascript"],
@@ -31,13 +36,19 @@ export function readConfig(env=process.env){
  const databaseUser=env.MARIADB_USER||'';
  if(databaseEnabled&&!databaseUser)throw Error('MARIADB_USER is required when SMARTCHATMSG_DB_ENABLED is enabled.');
  const integration=integrationConfiguration({enabled:flag('SMARTCHATMSG_INTEGRATION_ENABLED',false),token:env.SMARTCHATMSG_INTEGRATION_TOKEN,guildIds:String(env.SMARTCHATMSG_INTEGRATION_GUILD_IDS||'').split(',').map(id=>id.trim()).filter(Boolean)});
- return {host,port,publicOrigin,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,integration,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
+ const editorPublishing=editorPublisherConfiguration({enabled:flag('SMARTCHATMSG_EDITOR_PUBLISHING_ENABLED',false),publicOrigin,clientId:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_ID,clientSecret:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_SECRET,guilds:env.SMARTCHATMSG_EDITOR_PUBLISHER_GUILDS});
+ if(editorPublishing.enabled&&(!databaseEnabled||!integration.enabled||Object.keys(editorPublishing.guilds).some(id=>!integration.guildIds.includes(id))))throw Error('Editor publishing requires database storage and protected integration authorization for every publisher ESO guild.');
+ return {host,port,publicOrigin,editorPublishing,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,integration,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
 }
 export function createServer(options={}) {
   const config=readConfig({
     HOST:options.host,PORT:options.port,PUBLIC_ORIGIN:options.publicOrigin,LIBRARY_DIR:options.libraryDir,
     LIBRARY_MAX_FILES:options.libraryMaxFiles,LIBRARY_MAX_BYTES:options.libraryMaxBytes,MAX_CONCURRENT_UPLOADS:options.maxConcurrentUploads,
     SMARTCHATMSG_DB_ENABLED:options.databaseEnabled,
+    SMARTCHATMSG_EDITOR_PUBLISHING_ENABLED:options.editorPublishing?.enabled,
+    SMARTCHATMSG_EDITOR_DISCORD_CLIENT_ID:options.editorPublishing?.clientId,
+    SMARTCHATMSG_EDITOR_DISCORD_CLIENT_SECRET:options.editorPublishing?.clientSecret,
+    SMARTCHATMSG_EDITOR_PUBLISHER_GUILDS:typeof options.editorPublishing?.guilds==='string'?options.editorPublishing.guilds:JSON.stringify(options.editorPublishing?.guilds),
     SMARTCHATMSG_INTEGRATION_ENABLED:options.integration?.enabled,
     SMARTCHATMSG_INTEGRATION_TOKEN:options.integration?.token,
     SMARTCHATMSG_INTEGRATION_GUILD_IDS:options.integration?.guildIds?.join(','),
@@ -47,6 +58,7 @@ export function createServer(options={}) {
   const library = config.databaseEnabled
     ? createDatabaseLibraryStore({...config.database,maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes,mysql:options.mysql})
     : createLibraryStore(config.libraryDir,{maxFiles:config.libraryMaxFiles,maxBytes:config.libraryMaxBytes});
+  const editorPublication=createEditorPublicationRoutes({config:config.editorPublishing,library,fetchImpl:options.editorFetch,audit:options.editorAudit||((entry)=>console.info('[SmartChatMsg] Guild publication',JSON.stringify(entry)))});
   const databaseStatus = async () => {
     const status = { enabled: config.databaseEnabled, ready: false, name: config.database.database, table: LIBRARY_TABLE };
     if (!config.databaseEnabled) return status;
@@ -69,7 +81,7 @@ export function createServer(options={}) {
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
       return res.end('Bad request.');
     }
-    const api = path === '/api/library' || path.startsWith('/api/library/') || path === '/api/integration/status' || path === '/api/integration/commands';
+    const api = path.startsWith('/api/editor-publication/') || path === '/api/library' || path.startsWith('/api/library/') || path === '/api/integration/status' || path === '/api/integration/commands';
     const json = (status, value, headers = {}) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
       res.end(req.method === 'HEAD' ? undefined : JSON.stringify(value));
@@ -84,6 +96,7 @@ export function createServer(options={}) {
       res.writeHead(403);
       return res.end("Origin not allowed.");
     }
+    if(path.startsWith('/api/editor-publication/'))return editorPublication.handle(req,res,path,query);
     let integrationGuildId;
     if (path === '/api/integration/commands') {
       try { integrationGuildId = authorizeIntegrationRequest(req, query, config.integration); }
@@ -190,7 +203,7 @@ export function createServer(options={}) {
   });
   server.ready = library.ready ? library.ready() : Promise.resolve();
   server.ready.catch(() => {});
-  server.on('close', () => { if (library.close) library.close().catch(() => {}); });
+  server.on('close', () => { editorPublication.close(); if (library.close) library.close().catch(() => {}); });
   return server;
 }
 if (

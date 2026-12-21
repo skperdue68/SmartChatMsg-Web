@@ -769,3 +769,15 @@ label.check>.help-icon{flex:none;margin-left:4px}
 .site-confirmation h2{margin:0 0 14px;}
 .site-confirmation p{line-height:1.6;overflow-wrap:anywhere;}
 .site-confirmation .actions{justify-content:flex-end;margin-top:22px;gap:12px;}
+
+/* Shared catalog publication stays separate from local/library actions. */
+.publish-guild{border-color:#70a994;color:#b8ead6}
+#publication-dialog{width:min(1100px,94vw);max-height:90vh;padding:22px;overflow:auto}
+.publication-heading,.publication-identity{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.publication-heading h2{margin:0}.publication-heading .eyebrow{margin:0 0 6px}
+.publication-status{padding:12px 14px;background:#0b1421;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.publication-commands{display:grid;gap:10px;max-height:40vh;overflow:auto;padding:12px;border:1px solid var(--line);border-radius:8px}
+.publication-preview details{padding:12px;margin:10px 0;border:1px solid var(--line);border-radius:8px}.publication-preview summary{cursor:pointer}
+.publication-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.publication-comparison pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}
+.publication-actions{position:sticky;bottom:-22px;padding:14px 0;background:var(--panel);margin-top:14px}
+@media(max-width:700px){.publication-comparison{grid-template-columns:1fr}#publication-dialog{padding:14px}.publication-actions{bottom:-14px}}
