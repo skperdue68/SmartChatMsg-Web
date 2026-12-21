@@ -196,9 +196,11 @@ test('the guild command HTTP API reads and upserts by guildId with filters and s
     assert.equal(createdBody.guild.commands.length, 2);
     const read = await request(root + '/api/integration/commands?guildId=111');
     assert.equal(read.status, 200);
+    assert.equal(read.headers.get('x-smartchatmsg-publication-version'),'1');
     assert.deepEqual(await read.json(), {guild:createdBody.guild});
     const head = await request(root + '/api/integration/commands?guildId=111', { method: 'HEAD' });
     assert.equal(head.status, 200);
+    assert.equal(head.headers.get('x-smartchatmsg-publication-version'),'1');
     assert.equal(await head.text(), '');
 
     assert.equal((await request(root + '/api/integration/commands?guildId=222')).status, 404);

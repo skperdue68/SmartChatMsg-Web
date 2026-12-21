@@ -91,6 +91,8 @@ export function createServer(options={}) {
         return json(error.status, {error:error.message}, error.status === 401 ? {'WWW-Authenticate':'Bearer realm="GuildSync integration"'} : {});
       }
       if (!config.databaseEnabled) return json(503, {error:'The database backend is not enabled.'});
+      // Advertise CAS/idempotent publication only after service/guild authorization.
+      res.setHeader('X-SmartChatMsg-Publication-Version','1');
     }
     if (api) {
       try {
