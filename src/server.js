@@ -115,9 +115,9 @@ export function createServer(options={}) {
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(400, {error:'Provide a JSON object.'});
           if (path === '/api/integration/commands') {
             try {
-              return json(200, {guild: await library.upsertGuildCommands(integrationGuildId, body)});
+              return json(200, await library.upsertGuildCommands(integrationGuildId, body));
             } catch (error) {
-              if (error instanceof LibraryError) return json(error.status, {error:error.message});
+              if (error instanceof LibraryError) return json(error.status, {error:error.message, ...(error.code ? {code:error.code} : {}), ...(error.currentRevision !== undefined ? {currentRevision:error.currentRevision} : {})});
               return json(503, {error:'GuildSync data is not available.'});
             }
           }
@@ -133,7 +133,7 @@ export function createServer(options={}) {
             if (!guild) return json(404, {error:'Guild not found.'});
             return json(200, {guild});
           } catch (error) {
-            if (error instanceof LibraryError) return json(error.status, {error:error.message});
+            if (error instanceof LibraryError) return json(error.status, {error:error.message, ...(error.code ? {code:error.code} : {}), ...(error.currentRevision !== undefined ? {currentRevision:error.currentRevision} : {})});
             return json(503, {error:'GuildSync data is not available.'});
           }
         }

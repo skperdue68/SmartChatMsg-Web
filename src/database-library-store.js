@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { publicationMetadata, exactFields, sharedJson, canonicalJson, catalogDefinition, mergePublication, MAX_REVISION } from './guild-publication.js';
 import { normalizeEsoGuildId as normalizeGuildId } from './integration-access.js';
 import {
   createExclusiveLock,
@@ -18,7 +19,8 @@ export const LIBRARY_TABLE = 'smartchatmsg_library';
 export const GUILDS_TABLE = 'smartchatmsg_guilds';
 export const COMMANDS_TABLE = 'smartchatmsg_commands';
 export const MESSAGES_TABLE = 'smartchatmsg_messages';
-export const GUILDSYNC_TABLES = [GUILDS_TABLE, COMMANDS_TABLE, MESSAGES_TABLE];
+export const PUBLICATIONS_TABLE = 'smartchatmsg_publications';
+export const GUILDSYNC_TABLES = [GUILDS_TABLE, COMMANDS_TABLE, MESSAGES_TABLE, PUBLICATIONS_TABLE];
 export const ALL_TABLES = [LIBRARY_TABLE, ...GUILDSYNC_TABLES];
 const DATABASE_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const METADATA_COLUMNS = 'id, name, kind, bytes, created_at, updated_at, password_hash, password_salt';
@@ -43,6 +45,7 @@ export const LIBRARY_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${LIBRARY_TABLE}
 export const GUILDS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${GUILDS_TABLE}\` (
   \`guild_id\` VARCHAR(191) NOT NULL,
   \`guild_name\` VARCHAR(500) NULL,
+  \`revision\` BIGINT UNSIGNED NOT NULL DEFAULT 1,
   \`updated_at\` VARCHAR(32) NOT NULL,
   PRIMARY KEY (\`guild_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
@@ -80,7 +83,16 @@ export const MESSAGES_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${MESSAGES_TABL
   KEY \`${MESSAGES_TABLE}_guild\` (\`guild_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 
-export const GUILDSYNC_SCHEMA_SQL = [GUILDS_SCHEMA_SQL, COMMANDS_SCHEMA_SQL, MESSAGES_SCHEMA_SQL];
+export const PUBLICATIONS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${PUBLICATIONS_TABLE}\` (
+  \`guild_id\` VARCHAR(191) NOT NULL,
+  \`publication_id\` VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+  \`request_hash\` CHAR(64) NOT NULL,
+  \`revision\` BIGINT UNSIGNED NOT NULL,
+  \`changed\` TINYINT NOT NULL,
+  \`created_at\` VARCHAR(32) NOT NULL,
+  PRIMARY KEY (\`guild_id\`, \`publication_id\`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
+export const GUILDSYNC_SCHEMA_SQL = [GUILDS_SCHEMA_SQL, COMMANDS_SCHEMA_SQL, MESSAGES_SCHEMA_SQL, PUBLICATIONS_SCHEMA_SQL];
 export const SCHEMA_SQL_STATEMENTS = [LIBRARY_SCHEMA_SQL, ...GUILDSYNC_SCHEMA_SQL];
 
 export function validateDatabaseName(name) {
@@ -136,12 +148,6 @@ const optionalText = (value, label, max) => {
   const text = checkText(value, label, max, { allowEmpty: true });
   return text || null;
 };
-const optionalJsonObject = (value, label) => {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (typeof value !== 'object' || Array.isArray(value)) throw badInput(`${label} must be a JSON object or null.`);
-  return JSON.stringify(value);
-};
 const normalizeDisplayOrder = value => {
   if (value === undefined) return undefined;
   if (value === null) return null;
@@ -150,6 +156,8 @@ const normalizeDisplayOrder = value => {
 };
 const normalizeCommandPayload = payload => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw badInput('Provide a JSON object.');
+  const metadata = publicationMetadata(payload);
+  exactFields(payload, ['expectedRevision','publicationId','guildName','commands'], 'publication');
   const guildName = payload.guildName === undefined
     ? undefined
     : payload.guildName === null ? null : optionalText(payload.guildName, 'Guild name', 500) ?? null;
@@ -158,6 +166,7 @@ const normalizeCommandPayload = payload => {
   const commandIds = new Set();
   const commands = payload.commands.map(entry => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw badInput('Each command must be a JSON object.');
+    exactFields(entry, ['id','name','displayName','outputChannel','runAt','settings','schedule','messages'], 'command');
     const id = checkText(entry.id, 'Command id', 500);
     if (commandIds.has(id)) throw badInput(`Duplicate command id: ${id}`);
     commandIds.add(id);
@@ -168,10 +177,11 @@ const normalizeCommandPayload = payload => {
       const messageIds = new Set();
       messages = entry.messages.map(message => {
         if (!message || typeof message !== 'object' || Array.isArray(message)) throw badInput('Each message must be a JSON object.');
+        exactFields(message, ['id','name','text','displayOrder','variant'], 'message');
         const messageId = checkText(message.id, 'Message id', 500);
         if (messageIds.has(messageId)) throw badInput(`Duplicate message id in ${id}: ${messageId}`);
         messageIds.add(messageId);
-        if (typeof message.text !== 'string') throw badInput('Message text must be text.');
+        if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 100000) throw badInput('Message text must be nonempty text of at most 100000 characters.');
         return {
           id: messageId,
           name: optionalText(message.name, 'Message name', 500),
@@ -187,16 +197,16 @@ const normalizeCommandPayload = payload => {
       displayName: optionalText(entry.displayName, 'Command display name', 500),
       outputChannel: optionalText(entry.outputChannel, 'Output channel', 64),
       runAt: optionalText(entry.runAt, 'Run mode', 32),
-      settings: optionalJsonObject(entry.settings, 'Command settings'),
-      schedule: optionalJsonObject(entry.schedule, 'Command schedule'),
+      settings: sharedJson(entry.settings, 'settings'),
+      schedule: sharedJson(entry.schedule, 'schedule'),
       messages,
     };
   });
-  return { guildName, commands };
+  return { ...metadata, guildName, commands };
 };
 
 async function withTransaction(pool, action) {
-  if (typeof pool.getConnection !== 'function') return action(pool);
+  if (typeof pool.getConnection !== 'function') throw Error('Guild publication requires database transactions.');
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
@@ -211,8 +221,8 @@ async function withTransaction(pool, action) {
   }
 }
 
-async function readGuildFromPool(pool, guildId) {
-  const [guildRows] = await pool.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?`, [guildId]);
+async function readGuildFromPool(pool, guildId, lock = false) {
+  const [guildRows] = await pool.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?${lock ? ' LOCK IN SHARE MODE' : ''}`, [guildId]);
   const guildRow = guildRows[0];
   if (!guildRow) return null;
   const [[commandRows], [messageRows]] = await Promise.all([
@@ -252,6 +262,7 @@ async function readGuildFromPool(pool, guildId) {
     guildId: guildRow.guild_id,
     guildName: guildRow.guild_name ?? null,
     updatedAt: guildRow.updated_at,
+    revision: String(guildRow.revision),
     commands,
   };
 }
@@ -282,9 +293,11 @@ export function createDatabaseLibraryStore({
     } finally {
       await bootstrap.end().catch(() => {});
     }
-    const pool = driver.createPool({ host, port, user, password, database, waitForConnections: true, connectionLimit, charset: 'utf8mb4' });
+    const pool = driver.createPool({ host, port, user, password, database, waitForConnections: true, connectionLimit, charset: 'utf8mb4', supportBigNumbers:true, bigNumberStrings:true });
     try {
       for (const statement of SCHEMA_SQL_STATEMENTS) await pool.query(statement);
+      // MariaDB additive upgrade: pre-revision catalogs become revision 1.
+      await pool.query(`ALTER TABLE \`${GUILDS_TABLE}\` ADD COLUMN IF NOT EXISTS \`revision\` BIGINT UNSIGNED NOT NULL DEFAULT 1`);
     } catch (error) {
       await pool.end().catch(() => {});
       throw error;
@@ -408,23 +421,36 @@ export function createDatabaseLibraryStore({
     async guildData(guildId) {
       const id = normalizeGuildId(guildId);
       const pool = await ready();
-      return readGuildFromPool(pool, id);
+      return withTransaction(pool, connection => readGuildFromPool(connection, id, true));
     },
     async upsertGuildCommands(guildId, payload) {
       const id = normalizeGuildId(guildId);
       const parsed = normalizeCommandPayload(payload);
       const pool = await ready();
-      return exclusive(`guild:${id}`, async () => {
+      const requestHash = createHash('sha256').update(canonicalJson(parsed)).digest('hex');
+      return exclusive(`guild:${id}`, () => withTransaction(pool, async connection => {
         const timestamp = new Date(now()).toISOString();
-        await withTransaction(pool, async connection => {
-          const [guildRows] = await connection.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?`, [id]);
-          const existingGuild = guildRows[0];
-          const guildName = parsed.guildName === undefined ? existingGuild?.guild_name ?? null : parsed.guildName;
-          if (existingGuild) {
-            await connection.execute(`UPDATE \`${GUILDS_TABLE}\` SET guild_name = ?, updated_at = ? WHERE guild_id = ?`, [guildName, timestamp, id]);
-          } else {
-            await connection.execute(`INSERT INTO \`${GUILDS_TABLE}\` (guild_id, guild_name, updated_at) VALUES (?, ?, ?)`, [id, guildName, timestamp]);
-          }
+        // The unique guild row serializes writers across processes, including creation.
+        await connection.execute(`INSERT INTO \`${GUILDS_TABLE}\` (guild_id, guild_name, updated_at, revision) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE guild_id = VALUES(guild_id)`, [id, null, timestamp, '0']);
+        const [guildRows] = await connection.execute(`SELECT * FROM \`${GUILDS_TABLE}\` WHERE guild_id = ? FOR UPDATE`, [id]);
+        const existingGuild = guildRows[0];
+        const revision = String(existingGuild.revision);
+        const [receipts] = await connection.execute(`SELECT * FROM \`${PUBLICATIONS_TABLE}\` WHERE guild_id = ? AND publication_id = ?`, [id, parsed.publicationId]);
+        const receipt = receipts[0];
+        if (receipt) {
+          if (receipt.request_hash !== requestHash) throw Object.assign(new LibraryError(409, 'publicationId was already used for different input.'), {code:'PUBLICATION_ID_REUSED', currentRevision:revision});
+          return {guild:await readGuildFromPool(connection,id), publication:{id:parsed.publicationId, revision:String(receipt.revision), changed:Boolean(Number(receipt.changed)), replayed:true}};
+        }
+        if (parsed.expectedRevision !== revision) throw Object.assign(new LibraryError(409, 'The guild catalog changed. Read it again before publishing.'), {code:'REVISION_CONFLICT', currentRevision:revision});
+        const current = await readGuildFromPool(connection,id);
+        const mergedCatalog = mergePublication(current,parsed);
+        const changed = revision === '0' || canonicalJson(catalogDefinition(current)) !== canonicalJson(mergedCatalog);
+        let nextRevision = revision;
+        if (changed) {
+          if (BigInt(revision) === MAX_REVISION) throw new LibraryError(409, 'The guild revision limit has been reached.');
+          nextRevision = String(BigInt(revision)+1n);
+          const guildName = mergedCatalog.guildName;
+          await connection.execute(`UPDATE \`${GUILDS_TABLE}\` SET guild_name = ?, updated_at = ?, revision = ? WHERE guild_id = ?`, [guildName, timestamp, nextRevision, id]);
           for (const command of parsed.commands) {
             const key = commandKey(id, command.id);
             const [commandRows] = await connection.execute(`SELECT * FROM \`${COMMANDS_TABLE}\` WHERE command_key = ?`, [key]);
@@ -449,7 +475,7 @@ export function createDatabaseLibraryStore({
               );
             }
             if (command.messages !== undefined) {
-              await connection.execute(`DELETE FROM \`${MESSAGES_TABLE}\` WHERE guild_id = ? AND command_id = ?`, [id, command.id]);
+              await connection.execute(`DELETE FROM \`${MESSAGES_TABLE}\` WHERE guild_id = ? AND BINARY command_id = BINARY ?`, [id, command.id]);
               for (const message of command.messages) {
                 await connection.execute(
                   `INSERT INTO \`${MESSAGES_TABLE}\` (message_key, guild_id, command_id, message_id, name, display_order, text, variant, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -458,9 +484,10 @@ export function createDatabaseLibraryStore({
               }
             }
           }
-        });
-        return readGuildFromPool(pool, id);
-      });
+        }
+        await connection.execute(`INSERT INTO \`${PUBLICATIONS_TABLE}\` (guild_id, publication_id, request_hash, revision, changed, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [id, parsed.publicationId, requestHash, nextRevision, changed ? 1 : 0, timestamp]);
+        return {guild:await readGuildFromPool(connection,id), publication:{id:parsed.publicationId, revision:nextRevision, changed, replayed:false}};
+      }));
     },
   };
 }

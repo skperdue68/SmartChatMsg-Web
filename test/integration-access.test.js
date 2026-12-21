@@ -8,7 +8,7 @@ import { createFakeMysql } from './helpers/fake-mysql.js';
 const token = 'test-only-service-credential-0123456789';
 const guildId = '900719925474099312345';
 const auth = { authorization: `Bearer ${token}` };
-const payload = { guildName: 'Alpha', commands: [{ id: 'c', name: 'hello', messages: [{ id: 'm', text: 'Hello guild' }] }] };
+const payload = { expectedRevision:'0', publicationId:'access-test', guildName: 'Alpha', commands: [{ id: 'c', name: 'hello', messages: [{ id: 'm', text: 'Hello guild' }] }] };
 
 async function serve(t, options = {}) {
   const mysql = createFakeMysql();
@@ -59,7 +59,7 @@ test('authorized service reads and writes without Origin and preserves large ESO
   const saved = await response.json();
   assert.equal(saved.guild.guildId, guildId);
   assert.equal(typeof saved.guild.guildId, 'string');
-  assert.deepEqual(await (await request(guildId, { headers: auth })).json(), saved);
+  assert.deepEqual(await (await request(guildId, { headers: auth })).json(), {guild:saved.guild});
   const head = await request(guildId, { method: 'HEAD', headers: auth });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');

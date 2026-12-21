@@ -12,7 +12,16 @@ import { createServer } from '../src/server.js';
 import { createFakeMysql } from './helpers/fake-mysql.js';
 
 const lua = 'SmartChatMsgSavedVars = { Default = { ["@example"] = { ["$AccountWide"] = {} } } }';
-const makeStore = (mysql, options = {}) => createDatabaseLibraryStore({ user: 'smartchatmsg', password: 'db-secret', mysql, ...options });
+const makeStore = (mysql, options = {}) => {
+  const store = createDatabaseLibraryStore({ user:'smartchatmsg', password:'db-secret', mysql, ...options });
+  const publish = store.upsertGuildCommands.bind(store), revisions = new Map(); let sequence = 0;
+  store.upsertGuildCommands = async (guildId, payload) => {
+    const result = await publish(guildId, {expectedRevision:revisions.get(guildId) || '0', publicationId:`fixture-${++sequence}`, ...payload});
+    revisions.set(guildId,result.guild.revision);
+    return result.guild;
+  };
+  return store;
+};
 
 function payload() {
   return {
@@ -42,9 +51,7 @@ function payload() {
           eventTime: '08:00 PM',
           timeZone: 'ET',
           recurrence: 'WEEKLY',
-          enabled: true,
-          paused: false,
-          reminders: { 1: { id: 'period-one', messageIds: { 1: 'msg-three' } } },
+          reminders: { 1: { id:'period-one', label:'Announcement', start:{kind:'OFFSET',minutes:-60}, finish:{kind:'OFFSET',minutes:0}, once:false, lateMinutes:5, intervalMinutes:60, timeSensitive:false, messageIds:{1:'msg-three'} } },
         },
         messages: [{ id: 'msg-three', name: 'Reminder', text: 'Alpha reminder', displayOrder: 1, variant: 'REGULAR' }],
       },
@@ -58,7 +65,7 @@ test('database creates guild command tables without extracting per-account data 
   const saved = await store.save('Guild config', lua);
   const database = mysql.state.databases.get('SmartChatMsg');
   for (const table of GUILDSYNC_TABLES) assert.ok(database.tables.has(table), `${table} was created`);
-  assert.equal(SCHEMA_SQL_STATEMENTS.length, 4);
+  assert.equal(SCHEMA_SQL_STATEMENTS.length, 5);
   assert.match(database.schemas.get(GUILDS_TABLE), /`guild_id` VARCHAR\(191\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /`command_name` VARCHAR\(500\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /UNIQUE KEY `smartchatmsg_commands_key` \(`command_key`\)/);
@@ -171,11 +178,16 @@ test('the guild command HTTP API reads and upserts by guildId with filters and s
   await server.ready;
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const root = `http://127.0.0.1:${server.address().port}`;
-  const put = (guildId, body, headers = {}) => request(`${root}/api/integration/commands${guildId === undefined ? '' : '?guildId=' + encodeURIComponent(guildId)}`, {
+  const revisions = new Map(); let sequence = 0;
+  const put = async (guildId, body, headers = {}) => {
+    const response = await request(`${root}/api/integration/commands${guildId === undefined ? '' : '?guildId=' + encodeURIComponent(guildId)}`, {
     method: 'PUT',
     headers: { origin: root, 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
+    body: JSON.stringify({expectedRevision:revisions.get(guildId) || '0', publicationId:`http-${++sequence}`, ...body}),
   });
+    if(response.ok)revisions.set(guildId,(await response.clone().json()).guild.revision);
+    return response;
+  };
   try {
     const created = await put('111', payload());
     assert.equal(created.status, 200);
@@ -184,7 +196,7 @@ test('the guild command HTTP API reads and upserts by guildId with filters and s
     assert.equal(createdBody.guild.commands.length, 2);
     const read = await request(root + '/api/integration/commands?guildId=111');
     assert.equal(read.status, 200);
-    assert.deepEqual(await read.json(), createdBody);
+    assert.deepEqual(await read.json(), {guild:createdBody.guild});
     const head = await request(root + '/api/integration/commands?guildId=111', { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal(await head.text(), '');
