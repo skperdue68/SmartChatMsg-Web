@@ -418,3 +418,5 @@ changed; saved contents, name, IDs, timestamps and cooldown history remain intac
 The command requires terminal/filesystem access and is not exposed on the website.
 Keep the service stopped during the reset to prevent concurrent writes. If the
 command reports an error, correct it before starting the service again.
+
+Authenticated guild commands responses (including HEAD and an empty-catalog 404) include `X-SmartChatMsg-Publication-Version: 1`. GuildSync requires this marker before publication so an older endpoint cannot silently bypass revision checks. Unauthenticated, wrong-guild and disabled-integration requests do not receive the marker.

@@ -42,6 +42,7 @@ test('GET, HEAD and PUT require a bearer credential even with a matching browser
   for (const method of ['GET', 'HEAD', 'PUT']) {
     const response = await request(guildId, { method, headers: { origin: root } });
     assert.equal(response.status, 401);
+    assert.equal(response.headers.get('x-smartchatmsg-publication-version'),null);
     assert.match(response.headers.get('www-authenticate'), /^Bearer/);
     assert.equal(response.headers.get('cache-control'), 'no-store');
   }
@@ -62,8 +63,11 @@ test('authorized service reads and writes without Origin and preserves large ESO
   assert.deepEqual(await (await request(guildId, { headers: auth })).json(), {guild:saved.guild});
   const head = await request(guildId, { method: 'HEAD', headers: auth });
   assert.equal(head.status, 200);
+  assert.equal(head.headers.get('x-smartchatmsg-publication-version'),'1');
   assert.equal(await head.text(), '');
-  assert.equal((await request('222', { headers: auth })).status, 404);
+  const empty=await request('222', { headers: auth });
+  assert.equal(empty.status,404);assert.equal(empty.headers.get('x-smartchatmsg-publication-version'),'1');
+  const denied=await request('999',{headers:auth});assert.equal(denied.status,403);assert.equal(denied.headers.get('x-smartchatmsg-publication-version'),null);
   assert.equal((await request(guildId, { headers: { authorization: `bEaReR ${token}` } })).status, 200);
 });
 
