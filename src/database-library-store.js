@@ -418,6 +418,12 @@ export function createDatabaseLibraryStore({
         return Buffer.isBuffer(row.content) ? row.content : Buffer.from(String(row.content), 'utf8');
       });
     },
+    async guildRevision(guildId) {
+      const id = normalizeGuildId(guildId);
+      const pool = await ready();
+      const [rows] = await pool.execute(`SELECT guild_id, revision FROM \`${GUILDS_TABLE}\` WHERE guild_id = ?`, [id]);
+      return rows.length ? {guildId: String(rows[0].guild_id), revision: String(rows[0].revision)} : null;
+    },
     async guildData(guildId) {
       const id = normalizeGuildId(guildId);
       const pool = await ready();

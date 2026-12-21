@@ -132,3 +132,35 @@ test('the store validates numeric ESO IDs without coercing numbers or trimming a
   assert.equal(mysql.state.databases.size, 0);
   await store.close();
 });
+
+
+test('authorized HEAD exposes only guild revision metadata without loading command or message rows', async t => {
+  const {mysql, request, put} = await serve(t);
+  await put();
+  const before=mysql.state.poolQueries.length;
+  const head=await request(guildId,{method:'HEAD',headers:auth});
+  assert.equal(head.status,200);
+  assert.equal(head.headers.get('x-smartchatmsg-guild-id'),guildId);
+  assert.equal(head.headers.get('x-smartchatmsg-revision'),'1');
+  assert.equal(await head.text(),'');
+  const queries=mysql.state.poolQueries.slice(before);
+  assert.equal(queries.length,1);
+  assert.match(queries[0].sql,/SELECT guild_id, revision FROM/);
+  const absent=await request('222',{method:'HEAD',headers:auth});
+  assert.equal(absent.status,404);
+  assert.equal(absent.headers.get('x-smartchatmsg-revision'),'0');
+  for(const options of [{method:'HEAD'},{method:'HEAD',headers:{authorization:'Bearer wrong'}}]) {
+    const denied=await request(guildId,options);
+    assert.equal(denied.headers.get('x-smartchatmsg-revision'),null);
+  }
+});
+
+
+test('revision HEAD withholds metadata on wrong guild, disabled integration and failed guild query',async t=>{
+ const on=await serve(t);await on.put();
+ let response=await on.request('999',{method:'HEAD',headers:auth});assert.equal(response.status,403);assert.equal(response.headers.get('x-smartchatmsg-revision'),null);
+ const off=await serve(t,{integration:{enabled:false,token,guildIds:[guildId]}});
+ response=await off.request(guildId,{method:'HEAD',headers:auth});assert.equal(response.status,503);assert.equal(response.headers.get('x-smartchatmsg-revision'),null);
+ on.mysql.state.databases.get('SmartChatMsg').tables.delete('smartchatmsg_guilds');
+ response=await on.request(guildId,{method:'HEAD',headers:auth});assert.equal(response.status,503);assert.equal(response.headers.get('x-smartchatmsg-revision'),null);
+});

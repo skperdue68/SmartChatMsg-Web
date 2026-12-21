@@ -131,6 +131,13 @@ export function createServer(options={}) {
         if (path === '/api/integration/status') return json(200, {database:await databaseStatus()});
         if (path === '/api/integration/commands') {
           try {
+            if (req.method === 'HEAD') {
+              const guild = await library.guildRevision(integrationGuildId);
+              if (guild && (guild.guildId !== integrationGuildId || !/^(0|[1-9][0-9]{0,19})$/.test(guild.revision) || BigInt(guild.revision) > 18446744073709551615n)) throw Error('Invalid revision');
+              res.setHeader('X-SmartChatMsg-Guild-Id', integrationGuildId);
+              res.setHeader('X-SmartChatMsg-Revision', guild?.revision ?? '0');
+              return json(guild ? 200 : 404, {});
+            }
             const guild = await library.guildData(integrationGuildId);
             if (!guild) return json(404, {error:'Guild not found.'});
             return json(200, {guild});
