@@ -12,10 +12,10 @@ Definitions: explicitly allow shared settings/schedule fields; reject local enab
 - [x] Implement pure validation/merge helpers, additive schema and pinned transactional publication/read paths.
 - [x] Extend the existing SQL fake with transaction serialization, migrations and fault injection; clearly retain the live-MariaDB limitation.
 - [x] Update prior API tests and documentation for the new contract; preserve library workflows and disabled integration.
-- [ ] Run Node/browser checks and independent review; push a dependent ready PR.
+- [x] Run final Node/browser checks and independent review.
 
 Out of scope: file watchers, GuildSync client changes, SavedVariables writes, automatic sync, local preference installation, and live database configuration.
 
-Verification ledger: all 258 tests passed before the last six test additions and final merged-catalog validation guards. Final targeted publication/access/legacy-API run: 26/26 passed. Syntax checks, README JSON examples and git diff --check passed. Independent final review found no blockers. No live MariaDB validation.
+Final verification: all 264 Node tests passed; the full Playwright browser suite passed. Syntax checks, README JSON examples and git diff --check passed. Independent final review found no blockers. The earlier approval-service usage block was resolved on the authorized retry. Database behavior is verified with the repository fake and static SQL review; no live MariaDB migration was run.
 
-Blocked delivery: final full-suite and browser runs were rejected before execution because the automatic approval review service hit a usage limit, explicitly not a safety determination. Do not bypass this approval failure. Final full verification, push and dependent PR remain outstanding; changes are saved locally on feature/guild-publication-revisions.
+Delivery: feature/guild-publication-revisions is a separate branch based on PR #76 and targets security/guildsync-integration-access while that dependency remains open. Merge #75, then #76, then this stage; retarget dependent PRs as needed. No merge or deployment is authorized automatically.
