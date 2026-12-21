@@ -1,5 +1,5 @@
 import {events,guildKey,orderedMessageEntries,validateCommandIdentity} from './model.js';
-import {sharedSmartChatMsgProposal} from './shared-definitions.js';
+import {sharedSmartChatMsgProposal,projectEditorSchedule} from './shared-definitions.js';
 const values=value=>Object.values(value||{});
 const normalized=value=>String(value??'').trim().toLowerCase();
 const canonicalId=value=>typeof value==='string'&&/^[1-9][0-9]{0,31}$/.test(value)?value:typeof value==='number'&&Number.isSafeInteger(value)&&value>0?String(value):null;
@@ -30,7 +30,7 @@ export function buildEditorPublication(account,name,selectedIds){
   // Explicit shared fields prevent private/custom values from leaving the browser.
   const allowed='reminderMinutes reminderRetryMinutes autoPopulateCooldownMinutes autoPopulateOnZone openStatusPanelOnRun populateSound shareGuildOfficerCooldowns condensedDateTime'.split(' ');
   const sharedSettings=Object.fromEntries(allowed.filter(k=>options[k]!==undefined).map(k=>[k,options[k]]));
-  return {id,name:identity.name,displayName:identity.displayName,runAt,settings:sharedSettings,schedule:schedule??null,outputChannel:account.chatChannels?.[id]?.[guildKey(account.chatChannels?.[id],name)]||'Guild',messages:messages.map((m,i)=>({id:m.id,name:m.name??null,text:m.text,displayOrder:m.displayOrder??i+1,variant:schedule?.messageVariants?.[m.id]||'ALL'}))};
+  return {id,name:identity.name,displayName:identity.displayName,runAt,settings:sharedSettings,schedule:projectEditorSchedule(schedule,'command '+JSON.stringify(identity.displayName)+'.schedule'),outputChannel:account.chatChannels?.[id]?.[guildKey(account.chatChannels?.[id],name)]||'Guild',messages:messages.map((m,i)=>({id:m.id,name:m.name??null,text:m.text,displayOrder:m.displayOrder??i+1,variant:schedule?.messageVariants?.[m.id]||'ALL'}))};
  });
  return sharedSmartChatMsgProposal({guildId:guild.guildId,guildName:guild.guildName,commands});
 }

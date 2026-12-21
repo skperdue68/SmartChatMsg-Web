@@ -4,7 +4,28 @@ const localKeys=new Set(['enabled','paused','scheduledSendingEnabled','lastUsedA
 const settingsKeys='reminderMinutes reminderRetryMinutes autoPopulateCooldownMinutes autoPopulateOnZone openStatusPanelOnRun populateSound shareGuildOfficerCooldowns condensedDateTime'.split(' ');
 const scheduleKeys='timelineVersion mode eventDate eventTime startDate startTime startFold timeZone recurrence recurrenceInterval monthlyWeek monthlyWeekday specialPattern regularEventLabel monthFinalEventLabel rotationWeeks rotationEvents rotationEvery occurrenceExceptions rotationFactions eventFold eventDurationMinutes dailyLimitShared sharedDailyLimit importantTimes reminders messageVariants weekdays'.split(' ');
 function object(value){return value&&typeof value==='object'&&!Array.isArray(value);}
-function exact(value,keys){if(!object(value)||Object.keys(value).some(k=>!keys.includes(k)))throw Error('Unsupported shared definition fields.');}
+const label=value=>String(value??'').replace(/[\x00-\x1f\x7f]/g,'').slice(0,80);
+const reminderKeys='id label start finish once onceUntilFinish lateMinutes intervalMinutes timeSensitive allowAfterEventEnd messageIds availability'.split(' ');
+function exact(value,keys,where='publication'){
+ if(!object(value))throw Error(`Invalid shared definition at ${where}: expected an object.`);
+ const extra=Object.keys(value).filter(k=>!keys.includes(k));if(extra.length)throw Error(`Unsupported shared definition fields at ${where}: ${extra.slice(0,3).map(label).join(', ')}.`);
+}
+// Saved schedules contain local execution state and extension metadata. Construct
+// the publication shape explicitly, as the existing portable exporter does;
+// never submit the entire saved schedule and weaken server-side validation.
+export function projectEditorSchedule(source,where='schedule'){
+ if(source==null)return null;if(!object(source))throw Error(`Invalid ${where}: expected an object.`);
+ const pick=(value,keys)=>Object.fromEntries(keys.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
+ const result=pick(source,scheduleKeys);
+ if(Object.hasOwn(result,'reminders')){
+  if(!object(result.reminders))throw Error(`Invalid ${where}.reminders: expected an object.`);
+  result.reminders=Object.fromEntries(Object.entries(result.reminders).map(([key,row])=>{
+   if(!object(row))throw Error(`Invalid ${where}.reminders[${label(key)}]: expected an object.`);
+   return [key,pick(row,reminderKeys)];
+  }));
+ }
+ return result;
+}
 function strip(value,path=[],depth=0){
  if(depth>40)throw Error('Publication nesting is too deep.');
  if(Array.isArray(value))return value.map((v,i)=>strip(v,[...path,String(i)],depth+1));
@@ -20,14 +41,14 @@ export function sharedSmartChatMsgProposal(input,{catalog=false}={}){
  if(!Array.isArray(result.commands)||!catalog&&!result.commands.length||result.commands.length>(catalog?500:100))throw Error('Select 1–100 commands for publication.');
  const commandIds=new Set(),messageIds=new Set();let count=0;
  result.commands=result.commands.map(c=>{
-  exact(c,['id','name','displayName','outputChannel','runAt','settings','schedule','messages']);
+  const where=`command ${JSON.stringify(label(c?.displayName||c?.name||c?.id))}`;exact(c,['id','name','displayName','outputChannel','runAt','settings','schedule','messages'],where);
   if(!id(c.id)||commandIds.has(c.id)||typeof c.name!=='string'||!c.name||c.name.length>100)throw Error('Commands require unique stable IDs and names.');commandIds.add(c.id);
   const out={id:c.id,name:c.name,displayName:c.displayName||null,outputChannel:c.outputChannel||null,runAt:c.runAt||null,settings:c.settings??null,schedule:c.schedule??null,messages:[]};
-  if(out.settings)exact(out.settings,settingsKeys);
-  if(out.schedule){exact(out.schedule,scheduleKeys);if(out.schedule.reminders){if(!object(out.schedule.reminders))throw Error('Invalid schedule reminders.');for(const row of Object.values(out.schedule.reminders))exact(row,'id label start finish once onceUntilFinish lateMinutes intervalMinutes timeSensitive allowAfterEventEnd messageIds availability'.split(' '));}}
+  if(out.settings)exact(out.settings,settingsKeys,where+'.settings');
+  if(out.schedule){exact(out.schedule,scheduleKeys,where+'.schedule');if(out.schedule.reminders){if(!object(out.schedule.reminders))throw Error('Invalid schedule reminders.');for(const [rowKey,row] of Object.entries(out.schedule.reminders))exact(row,reminderKeys,where+'.schedule.reminders['+label(rowKey)+']');}}
   if(out.runAt!==null&&!['ON_DEMAND','STARTUP','SCHEDULED'].includes(out.runAt)||out.outputChannel!==null&&!['Guild','Officer','Zone','Group'].includes(out.outputChannel))throw Error('Invalid command delivery settings.');
   if(out.runAt==='SCHEDULED'&&!out.schedule)throw Error('Scheduled commands need a complete schedule.');
   if(!Array.isArray(c.messages))throw Error('A reviewed message list is required for each command.');
-  out.messages=c.messages.map(m=>{exact(m,['id','name','text','displayOrder','variant']);if(!id(m.id)||messageIds.has(m.id)||typeof m.text!=='string'||!m.text||m.text.length>20000)throw Error('Messages require unique stable IDs and text.');messageIds.add(m.id);if(++count>(catalog?10000:2000))throw Error('Publication is limited to 2,000 messages.');if(m.displayOrder!=null&&(!Number.isInteger(m.displayOrder)||m.displayOrder<1||m.displayOrder>1000000))throw Error('Invalid message order.');return {id:m.id,name:m.name||null,text:m.text,displayOrder:m.displayOrder??null,variant:m.variant||null};});return out;
+  out.messages=c.messages.map(m=>{exact(m,['id','name','text','displayOrder','variant'],where+'.messages');if(!id(m.id)||messageIds.has(m.id)||typeof m.text!=='string'||!m.text||m.text.length>20000)throw Error('Messages require unique stable IDs and text.');messageIds.add(m.id);if(++count>(catalog?10000:2000))throw Error('Publication is limited to 2,000 messages.');if(m.displayOrder!=null&&(!Number.isInteger(m.displayOrder)||m.displayOrder<1||m.displayOrder>1000000))throw Error('Invalid message order.');return {id:m.id,name:m.name||null,text:m.text,displayOrder:m.displayOrder??null,variant:m.variant||null};});return out;
  });return result;
 }
