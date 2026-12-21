@@ -1,4 +1,10 @@
 // Minimal in-memory mysql2/promise stand-in for database library tests.
+const NORMALIZED_TABLES = new Set([
+  'smartchatmsg_guilds',
+  'smartchatmsg_commands',
+  'smartchatmsg_messages',
+]);
+
 export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = false } = {}) {
   const state = {
     databases: new Map(),
@@ -11,13 +17,34 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     failTableCreate,
   };
 
+  const cloneTables = database => new Map([...database.tables].map(([name, table]) => [
+    name,
+    new Map([...table].map(([key, row]) => [key, { ...row }])),
+  ]));
+  const restoreTables = (database, backup) => {
+    database.tables = new Map([...backup].map(([name, table]) => [
+      name,
+      new Map([...table].map(([key, row]) => [key, { ...row }])),
+    ]));
+  };
+
   function execute(database, sql, params = []) {
     state.poolQueries.push({ database, sql, params });
     const db = state.databases.get(database);
     if (!db) throw Object.assign(Error(`Unknown database ${database}`), { code: 'ER_BAD_DB_ERROR' });
+    const normalized = sql.replace(/\s+/g, ' ').trim();
+    const tableFor = name => {
+      const table = db.tables.get(name);
+      if (!table) throw Object.assign(Error('Table does not exist'), { code: 'ER_NO_SUCH_TABLE' });
+      return table;
+    };
+    const limitZero = /^SELECT \* FROM `([A-Za-z0-9_]+)` LIMIT 0$/i.exec(normalized);
+    if (limitZero) {
+      tableFor(limitZero[1]);
+      return [[], []];
+    }
     const table = db.tables.get('smartchatmsg_library');
     const rows = table ? [...table.values()] : [];
-    const normalized = sql.replace(/\s+/g, ' ').trim();
     if (/^SELECT COUNT\(\*\) AS count, COALESCE\(SUM\(bytes\), 0\) AS total FROM/i.test(normalized)) {
       const others = rows.filter(row => row.id !== params[0]);
       return [[{ count: String(others.length), total: String(others.reduce((total, row) => total + Number(row.bytes), 0)) }], []];
@@ -56,6 +83,48 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (/^DELETE FROM `smartchatmsg_library` WHERE id = \?$/i.test(normalized)) {
       return [{ affectedRows: table?.delete(params[0]) ? 1 : 0 }, []];
     }
+    const selectAll = /^SELECT \* FROM `([A-Za-z0-9_]+)`$/i.exec(normalized);
+    if (selectAll && NORMALIZED_TABLES.has(selectAll[1])) {
+      return [[...tableFor(selectAll[1]).values()].map(row => ({ ...row })), []];
+    }
+    const selectWhere = /^SELECT \* FROM `([A-Za-z0-9_]+)` WHERE ([A-Za-z0-9_]+) = \?$/i.exec(normalized);
+    if (selectWhere && NORMALIZED_TABLES.has(selectWhere[1])) {
+      const matched = [...tableFor(selectWhere[1]).values()].filter(row => row[selectWhere[2]] === params[0]);
+      return [matched.map(row => ({ ...row })), []];
+    }
+    const insert = /^INSERT INTO `([A-Za-z0-9_]+)` \(([^)]+)\) VALUES \(([^)]+)\)$/i.exec(normalized);
+    if (insert && NORMALIZED_TABLES.has(insert[1])) {
+      const tableName = insert[1];
+      const store = tableFor(tableName);
+      const columns = insert[2].split(',').map(column => column.trim().replace(/`/g, ''));
+      const nextId = Math.max(0, ...[...store.keys()].map(Number).filter(Number.isFinite)) + 1;
+      const row = { id: nextId };
+      columns.forEach((column, index) => { row[column] = params[index] === undefined ? null : params[index]; });
+      store.set(nextId, row);
+      return [{ affectedRows: 1, insertId: nextId }, []];
+    }
+    const update = /^UPDATE `([A-Za-z0-9_]+)` SET (.*) WHERE ([A-Za-z0-9_]+) = \?$/i.exec(normalized);
+    if (update && NORMALIZED_TABLES.has(update[1])) {
+      const store = tableFor(update[1]);
+      const columns = update[2].split(',').map(part => part.trim().split(/\s*=\s*/)[0].replace(/`/g, ''));
+      const whereValue = params[columns.length];
+      let affectedRows = 0;
+      for (const row of store.values()) {
+        if (row[update[3]] !== whereValue) continue;
+        columns.forEach((column, index) => { row[column] = params[index] === undefined ? null : params[index]; });
+        affectedRows++;
+      }
+      return [{ affectedRows }, []];
+    }
+    const deleteMessages = /^DELETE FROM `smartchatmsg_messages` WHERE guild_id = \? AND command_id = \?$/i.exec(normalized);
+    if (deleteMessages) {
+      const store = tableFor('smartchatmsg_messages');
+      let affectedRows = 0;
+      for (const [key, row] of store) {
+        if (row.guild_id === params[0] && row.command_id === params[1]) { store.delete(key); affectedRows++; }
+      }
+      return [{ affectedRows }, []];
+    }
     throw Error('Fake mysql does not understand: ' + normalized);
   }
 
@@ -80,16 +149,34 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       return {
         async query(sql, params) {
           state.poolQueries.push({ database: config.database, sql, params });
-          if (/^CREATE TABLE IF NOT EXISTS `smartchatmsg_library`/.test(sql.trim())) {
+          const create = /^CREATE TABLE IF NOT EXISTS `([A-Za-z0-9_]+)`/.exec(sql.trim());
+          if (create) {
             if (state.failTableCreate) throw Error('Table creation denied');
             if (!database) throw Error('Unknown database ' + config.database);
-            if (!database.tables.has('smartchatmsg_library')) database.tables.set('smartchatmsg_library', new Map());
-            database.schemaSql = sql;
+            const tableName = create[1];
+            if (!database.tables.has(tableName)) database.tables.set(tableName, new Map());
+            database.schemas ??= new Map();
+            database.schemas.set(tableName, sql);
+            if (tableName === 'smartchatmsg_library') database.schemaSql = sql;
             return [{}, []];
           }
           return execute(config.database, sql, params);
         },
         async execute(sql, params) { return execute(config.database, sql, params); },
+        async getConnection() {
+          let backup = null;
+          return {
+            async execute(sql, params) { return execute(config.database, sql, params); },
+            async query(sql, params) { return execute(config.database, sql, params); },
+            async beginTransaction() { backup = cloneTables(state.databases.get(config.database)); },
+            async commit() { backup = null; },
+            async rollback() {
+              if (backup) restoreTables(state.databases.get(config.database), backup);
+              backup = null;
+            },
+            release() {},
+          };
+        },
         async end() { state.ended++; },
       };
     },
