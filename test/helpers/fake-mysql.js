@@ -3,6 +3,7 @@ const NORMALIZED_TABLES = new Set([
   'smartchatmsg_guilds',
   'smartchatmsg_commands',
   'smartchatmsg_messages',
+  'smartchatmsg_publications',
 ]);
 
 export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = false } = {}) {
@@ -28,11 +29,21 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     ]));
   };
 
+  const transactionTails = new Map();
+  async function acquireTransaction(database) {
+    const previous = transactionTails.get(database) || Promise.resolve();
+    let release;
+    const next = new Promise(resolve => { release = resolve; });
+    transactionTails.set(database, previous.then(() => next));
+    await previous;
+    return release;
+  }
+
   function execute(database, sql, params = []) {
     state.poolQueries.push({ database, sql, params });
     const db = state.databases.get(database);
     if (!db) throw Object.assign(Error(`Unknown database ${database}`), { code: 'ER_BAD_DB_ERROR' });
-    const normalized = sql.replace(/\s+/g, ' ').trim();
+    const normalized = sql.replace(/\s+/g, ' ').trim().replace(/ (FOR UPDATE|LOCK IN SHARE MODE)$/i, '');
     const tableFor = name => {
       const table = db.tables.get(name);
       if (!table) throw Object.assign(Error('Table does not exist'), { code: 'ER_NO_SUCH_TABLE' });
@@ -83,6 +94,16 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (/^DELETE FROM `smartchatmsg_library` WHERE id = \?$/i.test(normalized)) {
       return [{ affectedRows: table?.delete(params[0]) ? 1 : 0 }, []];
     }
+    if (/^INSERT INTO `smartchatmsg_guilds`.*ON DUPLICATE KEY/i.test(normalized)) {
+      const store = tableFor('smartchatmsg_guilds');
+      const found = [...store.values()].find(row => row.guild_id === params[0]);
+      if (found) return [{affectedRows:0},[]];
+      store.set(params[0], {guild_id:params[0], guild_name:params[1], updated_at:params[2], revision:params[3]});
+      return [{affectedRows:1},[]];
+    }
+    if (/^SELECT \* FROM `smartchatmsg_publications` WHERE guild_id = \? AND publication_id = \?$/i.test(normalized)) {
+      return [[...tableFor('smartchatmsg_publications').values()].filter(row => row.guild_id === params[0] && row.publication_id === params[1]).map(row=>({...row})),[]];
+    }
     const selectAll = /^SELECT \* FROM `([A-Za-z0-9_]+)`$/i.exec(normalized);
     if (selectAll && NORMALIZED_TABLES.has(selectAll[1])) {
       return [[...tableFor(selectAll[1]).values()].map(row => ({ ...row })), []];
@@ -96,10 +117,16 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (insert && NORMALIZED_TABLES.has(insert[1])) {
       const tableName = insert[1];
       const store = tableFor(tableName);
+      if (tableName === 'smartchatmsg_publications' && state.failNextPublicationWrite) {state.failNextPublicationWrite=false;throw Error('Simulated receipt insert failure');}
       const columns = insert[2].split(',').map(column => column.trim().replace(/`/g, ''));
       const nextId = Math.max(0, ...[...store.keys()].map(Number).filter(Number.isFinite)) + 1;
       const row = { id: nextId };
       columns.forEach((column, index) => { row[column] = params[index] === undefined ? null : params[index]; });
+      if ([...store.values()].some(old => tableName === 'smartchatmsg_guilds' ? old.guild_id === row.guild_id
+        : tableName === 'smartchatmsg_publications' ? old.guild_id === row.guild_id && old.publication_id === row.publication_id
+        : tableName === 'smartchatmsg_commands' ? old.command_key === row.command_key : old.message_key === row.message_key)) {
+        throw Object.assign(Error('Duplicate entry'),{code:'ER_DUP_ENTRY'});
+      }
       store.set(nextId, row);
       return [{ affectedRows: 1, insertId: nextId }, []];
     }
@@ -116,7 +143,7 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       }
       return [{ affectedRows }, []];
     }
-    const deleteMessages = /^DELETE FROM `smartchatmsg_messages` WHERE guild_id = \? AND command_id = \?$/i.exec(normalized);
+    const deleteMessages = /^DELETE FROM `smartchatmsg_messages` WHERE guild_id = \? AND BINARY command_id = BINARY \?$/i.exec(normalized);
     if (deleteMessages) {
       const store = tableFor('smartchatmsg_messages');
       let affectedRows = 0;
@@ -149,6 +176,10 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       return {
         async query(sql, params) {
           state.poolQueries.push({ database: config.database, sql, params });
+          if (/^ALTER TABLE `smartchatmsg_guilds` ADD COLUMN IF NOT EXISTS `revision`/.test(sql)) {
+            for (const row of database.tables.get('smartchatmsg_guilds').values()) if (row.revision === undefined) row.revision='1';
+            return [{},[]];
+          }
           const create = /^CREATE TABLE IF NOT EXISTS `([A-Za-z0-9_]+)`/.exec(sql.trim());
           if (create) {
             if (state.failTableCreate) throw Error('Table creation denied');
@@ -164,17 +195,22 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
         },
         async execute(sql, params) { return execute(config.database, sql, params); },
         async getConnection() {
-          let backup = null;
+          let backup = null, unlock = null;
           return {
-            async execute(sql, params) { return execute(config.database, sql, params); },
+            async execute(sql, params) { await state.beforeTransactionQuery?.(sql,params); return execute(config.database, sql, params); },
             async query(sql, params) { return execute(config.database, sql, params); },
-            async beginTransaction() { backup = cloneTables(state.databases.get(config.database)); },
-            async commit() { backup = null; },
+            async beginTransaction() { unlock = await acquireTransaction(config.database); backup = cloneTables(state.databases.get(config.database)); },
+            async commit() {
+              const failure=state.failNextCommit;state.failNextCommit=null;
+              if(failure==='before')throw Error('Commit failed');
+              backup=null;
+              if(failure==='after')throw Error('Commit outcome uncertain');
+            },
             async rollback() {
               if (backup) restoreTables(state.databases.get(config.database), backup);
               backup = null;
             },
-            release() {},
+            release() { unlock?.();unlock=null; },
           };
         },
         async end() { state.ended++; },

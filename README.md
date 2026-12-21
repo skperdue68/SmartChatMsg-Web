@@ -78,15 +78,16 @@ MARIADB_PASSWORD=YOUR_DATABASE_PASSWORD
 # MARIADB_CONNECTION_LIMIT=10
 ```
 
-`MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_USER`, `MARIADB_PASSWORD` and `MARIADB_CONNECTION_LIMIT` use the same names as GuildSync. The database name is always `SmartChatMsg`, so GuildSync can connect to the same database without an extra name setting. On startup with the toggle enabled, the server connects without selecting a database, runs a `CREATE DATABASE IF NOT EXISTS` statement for `SmartChatMsg` and creates the library and GuildSync tables if missing. The MariaDB account needs permission to create the database and tables. If startup cannot initialize the database, the server logs the error and exits.
+`MARIADB_HOST`, `MARIADB_PORT`, `MARIADB_USER`, `MARIADB_PASSWORD` and `MARIADB_CONNECTION_LIMIT` use the same names as GuildSync. The database name is always `SmartChatMsg`, so GuildSync can connect to the same database without an extra name setting. On startup with the toggle enabled, the server connects without selecting a database, runs a `CREATE DATABASE IF NOT EXISTS` statement for `SmartChatMsg` and creates the library and GuildSync tables if missing. The MariaDB account needs permission to create the database/tables and ALTER the guild table for additive upgrades. Stop older integration writers before upgrading; the versioned API requires every publisher to use the new preconditions. Back up the database before a production upgrade. Existing library records are not rewritten by this migration. If startup cannot initialize the database, the server logs the error and exits.
 
 The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name), `name`, `kind` (`configuration` or `export`), `content` (validated Lua or normalized event-export JSON), `bytes`, `created_at`, `updated_at`, `password_hash` and `password_salt`. Listing, loading, overwriting, deleting, passwords, quotas, throttling and validation work the same as file storage. Existing files in `LIBRARY_DIR` are not imported automatically; save entries again after enabling the database if you need them there. `npm run library:reset-password` uses the same `.env` and updates the database record when the toggle is enabled.
 
-The server also creates three guild-level tables for GuildSync:
+The server also creates four guild-level tables for GuildSync:
 
-- `smartchatmsg_guilds`: `guild_id` (numeric ESO guild ID as a decimal string), optional `guild_name`, `updated_at`.
+- `smartchatmsg_guilds`: `guild_id` (numeric ESO guild ID as a decimal string), optional `guild_name`, `revision` (unsigned BIGINT), `updated_at`.
 - `smartchatmsg_commands`: `guild_id`, `command_id`, `command_name`, optional `display_name`, `output_channel`, `run_at`, `settings_json`, `schedule_json`, `updated_at`.
 - `smartchatmsg_messages`: `guild_id`, `command_id`, `message_id`, optional `name`, `display_order`, `text`, `variant`, `updated_at`.
+- `smartchatmsg_publications`: `(guild_id, publication_id)` primary key, canonical request fingerprint, committed `revision`, whether content changed, and `created_at`. These durable compact receipts contain no credentials or full request/response snapshots. They are retained so an old retry can never republish over newer content; do not delete them while a publisher may retry those IDs.
 
 Commands and messages are stored per **ESO guild ID**, not per account, Discord server ID or the player's local guild slot. Use the actual `GetGuildId` value recorded in SmartChatMsg's `guildRoster[].guildId` and GuildSync's ESO guild binding. A numeric format cannot establish which system an ID came from: the administrator must configure the correct ESO IDs. The tables hold only command and message definitions; message usage, cooldowns and other per-user status stay on the GuildSync side. Saving a library configuration does not change these tables. GuildSync fills and updates them through the upsert API below. Keep `password_hash` and `password_salt` private. GuildSync-side file writing is separate and is not changed by this repository.
 
@@ -103,7 +104,7 @@ GuildSync can check readiness with `GET /api/integration/status` on the SmartCha
 }
 ```
 
-`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all four library/GuildSync tables usable. With file storage, both values are false. This existing endpoint reports **database readiness only**, not whether the independent command integration is enabled or the caller is authorized. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API. It exposes no service credentials or authorized-guild list.
+`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all five library/GuildSync tables usable. With file storage, both values are false. This existing endpoint reports **database readiness only**, not whether the independent command integration is enabled or the caller is authorized. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API. It exposes no service credentials or authorized-guild list.
 
 ### GuildSync guild commands API
 
@@ -134,16 +135,36 @@ Command API responses use `Cache-Control: no-store`:
 | `400` | Missing, repeated or invalid guild ID, or invalid payload. |
 | `404` | Authorized guild has no published catalog. |
 | `405` | Unsupported method after authentication/authorization. |
+| `428` | Missing `expectedRevision`; read the catalog before publishing. |
+| `409` | Stale revision or publication ID reused with different input; no changes applied. |
 | `503` | Integration disabled, database backend off, or database data unavailable. |
 
-Integration enablement, credentials and guild authorization are checked before command data access or request-body buffering. Numeric IDs are also validated at the database-store boundary. This stage adds no GuildSync file access, watchers, automatic distribution, publication revisions, or changes to local user preferences.
+Integration enablement, credentials and guild authorization are checked before command data access or request-body buffering. Numeric IDs are also validated at the database-store boundary. This API adds no GuildSync file access, watchers, automatic distribution, or changes to local user preferences.
 
-The `PUT` body has `guildName` (optional text or null) and a `commands` array. Each command requires `id` and `name`, and has optional `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message has an `id`, required `text`, and optional `name`, `displayOrder` and `variant`. A command that already exists is updated only with the fields sent; omitted fields stay unchanged. When a command includes `messages`, that command's message list is replaced by the sent list; an empty list clears it. Commands not included in the request stay in the database. Unknown fields are ignored.
+The `PUT` body requires `expectedRevision` and `publicationId`, optional `guildName`, and a `commands` array. Each command requires `id` and `name`, with optional `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message requires `id` and nonempty `text` (at most 100,000 characters), with optional `name`, `displayOrder` and `variant`. Unknown or local-only fields are rejected instead of silently ignored.
 
-Example `PUT` body:
+A command is updated only with the fields supplied; omitted fields and commands remain unchanged. Supplying `messages` explicitly replaces that command's list; an empty list clears it only if no retained schedule references those messages. All definitions and the resulting schedule/message references are validated before any deletion, and the whole publication commits or rolls back together. There is no command-delete operation. Keep command/message IDs stable when renaming or updating content.
+
+Shared command settings are `reminderMinutes`, `reminderRetryMinutes`, `autoPopulateCooldownMinutes`, `autoPopulateOnZone`, `openStatusPanelOnRun`, `populateSound`, `shareGuildOfficerCooldowns` and `condensedDateTime`. Schedule definitions use the current EVENT/REMINDER timeline structure: dates/times/timezone, recurrence and rotation configuration, named important times, reminder windows/intervals/availability, message references and variants. Availability's `enabled` flag controls the allowed-time-window policy; it is distinct from a user's command/message on/off choice.
+
+Do not publish `schedule.enabled`, `schedule.paused`, reminder-row `enabled`/`paused`, `disabledMessageIds`, global sending preferences, locks, usage counts, cooldowns or delivery history. Those remain local. Existing pre-revision catalog rows are preserved during migration; any non-shared fields in an old catalog must be explicitly corrected before a new publication validates. The integration does not rewrite SavedVariables or re-enable anything locally.
+
+#### Revisions and duplicate prevention
+
+1. Read the authorized guild catalog. Its `guild.revision` is a decimal string. A missing catalog returns 404; publish its first version with `expectedRevision: "0"`.
+2. Generate a new stable `publicationId` for that intended publication (for example a UUID). Read the current revision into `expectedRevision`; do not convert revisions to Number. They range from "0" through "18446744073709551615".
+3. PUT the definitions and those preconditions. A content change increments the revision once; unchanged content retains both the revision and catalog update time. Creating a catalog, including an explicitly empty one, creates revision "1".
+4. If the response is lost, resend the same publication ID and the same normalized input, including its original expected revision. Do not generate a new ID or change the expected revision for a retry. The receipt returns `publication.replayed: true` without applying anything again, even after restart or a later publication.
+5. A different publication with an outdated revision gets 409 with `code: "REVISION_CONFLICT"` and `currentRevision`. Reload, review/merge your intended changes, then use the fresh revision and a new publication ID. Reusing an existing ID for different input gets 409 with `code: "PUBLICATION_ID_REUSED"`.
+
+On replay, `publication.revision` and `publication.changed` describe the original committed operation; `guild` is the **current** catalog and may have a later revision. This deliberately avoids retaining entire old configurations in retry receipts. Receipt IDs are case-sensitive and scoped by ESO guild; use 1–128 letters/digits/dots/underscores/colons/hyphens. Revision checks and receipt insertion are protected by a pinned MariaDB transaction and guild-row lock, not just a process-local lock. GET also reads revision and definitions under one transaction. Existing pre-revision catalogs receive revision "1" through an idempotent additive migration; unrelated library data, catalog content and IDs are preserved.
+
+Example first-publication `PUT` body:
 
 ```json
 {
+  "expectedRevision": "0",
+  "publicationId": "4be3ac12-25ae-4a80-a7a5-726fc9ac0900",
   "guildName": "Alpha",
   "commands": [
     {
@@ -162,12 +183,13 @@ Example `PUT` body:
 }
 ```
 
-The response from `GET` or `PUT` is:
+GET returns `{ "guild": ... }`. A first successful PUT additionally returns publication metadata:
 
 ```json
 {
   "guild": {
     "guildId": "1234567890",
+    "revision": "1",
     "guildName": "Alpha",
     "updatedAt": "2026-12-16T06:00:00.000Z",
     "commands": [
@@ -184,6 +206,12 @@ The response from `GET` or `PUT` is:
         ]
       }
     ]
+  },
+  "publication": {
+    "id": "4be3ac12-25ae-4a80-a7a5-726fc9ac0900",
+    "revision": "1",
+    "changed": true,
+    "replayed": false
   }
 }
 ```
