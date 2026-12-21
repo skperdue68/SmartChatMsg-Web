@@ -420,3 +420,10 @@ Keep the service stopped during the reset to prevent concurrent writes. If the
 command reports an error, correct it before starting the service again.
 
 Authenticated guild commands responses (including HEAD and an empty-catalog 404) include `X-SmartChatMsg-Publication-Version: 1`. GuildSync requires this marker before publication so an older endpoint cannot silently bypass revision checks. Unauthenticated, wrong-guild and disabled-integration requests do not receive the marker.
+
+
+### GuildSync revision checks
+
+The existing service-authenticated `HEAD /api/integration/commands?guildId=<numeric ESO guild ID>` now returns `X-SmartChatMsg-Guild-Id` and `X-SmartChatMsg-Revision` without loading command/message rows. IDs and revisions remain decimal strings. Status 200 means an existing catalog; authorized 404 means no catalog and revision `0`. Unauthorized, wrong-guild, disabled and unavailable-database responses do not expose revision metadata. `X-SmartChatMsg-Publication-Version: 1` remains required.
+
+GuildSync uses this metadata to download a full catalog only when a newer published revision needs applying. This endpoint does not change definitions, local choices, server-library behavior, or the disabled-by-default integration setting. Existing authenticated GET/PUT requests retain their behavior. Deploy this API update before enabling automatic distribution in the updated GuildSync desktop/backend.

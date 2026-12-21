@@ -104,6 +104,9 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (/^SELECT \* FROM `smartchatmsg_publications` WHERE guild_id = \? AND publication_id = \?$/i.test(normalized)) {
       return [[...tableFor('smartchatmsg_publications').values()].filter(row => row.guild_id === params[0] && row.publication_id === params[1]).map(row=>({...row})),[]];
     }
+    if (/^SELECT guild_id, revision FROM `smartchatmsg_guilds` WHERE guild_id = \?$/i.test(normalized)) {
+      return [[...tableFor('smartchatmsg_guilds').values()].filter(row => row.guild_id === params[0]).map(row=>({guild_id:row.guild_id,revision:row.revision})),[]];
+    }
     const selectAll = /^SELECT \* FROM `([A-Za-z0-9_]+)`$/i.exec(normalized);
     if (selectAll && NORMALIZED_TABLES.has(selectAll[1])) {
       return [[...tableFor(selectAll[1]).values()].map(row => ({ ...row })), []];
