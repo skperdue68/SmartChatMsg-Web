@@ -781,3 +781,7 @@ label.check>.help-icon{flex:none;margin-left:4px}
 .publication-comparison{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.publication-comparison pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}
 .publication-actions{position:sticky;bottom:-22px;padding:14px 0;background:var(--panel);margin-top:14px}
 @media(max-width:700px){.publication-comparison{grid-template-columns:1fr}#publication-dialog{padding:14px}.publication-actions{bottom:-14px}}
+
+.publication-message{border:1px solid #34485d;border-radius:8px;padding:12px 16px;margin:10px 0}.publication-message-text{white-space:pre-wrap;overflow-wrap:anywhere}.publication-message ins{background:#184d37;color:#c9f9d9;text-decoration:none}.publication-message del{background:#59282d;color:#ffd3d3}.publication-message-group h3{margin-top:24px}
+
+.publication-setting-changes{margin:12px 0}.publication-setting-changes table{width:100%;table-layout:fixed}.publication-setting-changes th,.publication-setting-changes td{text-align:left;vertical-align:top;padding:8px;overflow-wrap:anywhere}

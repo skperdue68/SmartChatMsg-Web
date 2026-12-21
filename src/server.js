@@ -12,6 +12,7 @@ import { integrationConfiguration, authorizeIntegrationRequest } from './integra
 const MAX_REQUEST_BYTES = 40 * 1024 * 1024 + 16384;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const paths = {
+  "/publication-preview.js": ["publication-preview.js", "text/javascript"],
   "/editor-publication.js": ["editor-publication.js", "text/javascript"],
   "/publication-proposal.js": ["../src/editor-publication-proposal.js", "text/javascript"],
   "/shared-definitions.js": ["../src/shared-definitions.js", "text/javascript"],
@@ -36,7 +37,7 @@ export function readConfig(env=process.env){
  const databaseUser=env.MARIADB_USER||'';
  if(databaseEnabled&&!databaseUser)throw Error('MARIADB_USER is required when SMARTCHATMSG_DB_ENABLED is enabled.');
  const integration=integrationConfiguration({enabled:flag('SMARTCHATMSG_INTEGRATION_ENABLED',false),token:env.SMARTCHATMSG_INTEGRATION_TOKEN,guildIds:String(env.SMARTCHATMSG_INTEGRATION_GUILD_IDS||'').split(',').map(id=>id.trim()).filter(Boolean)});
- const editorPublishing=editorPublisherConfiguration({enabled:flag('SMARTCHATMSG_EDITOR_PUBLISHING_ENABLED',false),publicOrigin,clientId:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_ID,clientSecret:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_SECRET,guilds:env.SMARTCHATMSG_EDITOR_PUBLISHER_GUILDS});
+ const editorPublishing=editorPublisherConfiguration({enabled:flag('SMARTCHATMSG_EDITOR_PUBLISHING_ENABLED',false),publicOrigin,clientId:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_ID,clientSecret:env.SMARTCHATMSG_EDITOR_DISCORD_CLIENT_SECRET,sessionDays:env.SMARTCHATMSG_EDITOR_SESSION_DAYS,guilds:env.SMARTCHATMSG_EDITOR_PUBLISHER_GUILDS});
  if(editorPublishing.enabled&&(!databaseEnabled||!integration.enabled||Object.keys(editorPublishing.guilds).some(id=>!integration.guildIds.includes(id))))throw Error('Editor publishing requires database storage and protected integration authorization for every publisher ESO guild.');
  return {host,port,publicOrigin,editorPublishing,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,integration,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
 }
@@ -45,6 +46,7 @@ export function createServer(options={}) {
     HOST:options.host,PORT:options.port,PUBLIC_ORIGIN:options.publicOrigin,LIBRARY_DIR:options.libraryDir,
     LIBRARY_MAX_FILES:options.libraryMaxFiles,LIBRARY_MAX_BYTES:options.libraryMaxBytes,MAX_CONCURRENT_UPLOADS:options.maxConcurrentUploads,
     SMARTCHATMSG_DB_ENABLED:options.databaseEnabled,
+    SMARTCHATMSG_EDITOR_SESSION_DAYS:options.editorPublishing?.sessionDays,
     SMARTCHATMSG_EDITOR_PUBLISHING_ENABLED:options.editorPublishing?.enabled,
     SMARTCHATMSG_EDITOR_DISCORD_CLIENT_ID:options.editorPublishing?.clientId,
     SMARTCHATMSG_EDITOR_DISCORD_CLIENT_SECRET:options.editorPublishing?.clientSecret,

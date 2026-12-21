@@ -1,3 +1,4 @@
+import {EDITOR_SCHEMA_SQL,EDITOR_SESSIONS_TABLE,EDITOR_SELECTIONS_TABLE} from './editor-state-store.js';
 import { createHash } from 'node:crypto';
 import { publicationMetadata, exactFields, sharedJson, canonicalJson, catalogDefinition, mergePublication, MAX_REVISION } from './guild-publication.js';
 import { normalizeEsoGuildId as normalizeGuildId } from './integration-access.js';
@@ -21,7 +22,7 @@ export const COMMANDS_TABLE = 'smartchatmsg_commands';
 export const MESSAGES_TABLE = 'smartchatmsg_messages';
 export const PUBLICATIONS_TABLE = 'smartchatmsg_publications';
 export const GUILDSYNC_TABLES = [GUILDS_TABLE, COMMANDS_TABLE, MESSAGES_TABLE, PUBLICATIONS_TABLE];
-export const ALL_TABLES = [LIBRARY_TABLE, ...GUILDSYNC_TABLES];
+export const ALL_TABLES = [LIBRARY_TABLE, ...GUILDSYNC_TABLES, EDITOR_SESSIONS_TABLE, EDITOR_SELECTIONS_TABLE];
 const DATABASE_NAME_PATTERN = /^[A-Za-z0-9_]+$/;
 const METADATA_COLUMNS = 'id, name, kind, bytes, created_at, updated_at, password_hash, password_salt';
 const SELECT_METADATA = `SELECT ${METADATA_COLUMNS} FROM \`${LIBRARY_TABLE}\` WHERE id = ?`;
@@ -93,7 +94,7 @@ export const PUBLICATIONS_SCHEMA_SQL = `CREATE TABLE IF NOT EXISTS \`${PUBLICATI
   PRIMARY KEY (\`guild_id\`, \`publication_id\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 export const GUILDSYNC_SCHEMA_SQL = [GUILDS_SCHEMA_SQL, COMMANDS_SCHEMA_SQL, MESSAGES_SCHEMA_SQL, PUBLICATIONS_SCHEMA_SQL];
-export const SCHEMA_SQL_STATEMENTS = [LIBRARY_SCHEMA_SQL, ...GUILDSYNC_SCHEMA_SQL];
+export const SCHEMA_SQL_STATEMENTS = [LIBRARY_SCHEMA_SQL, ...GUILDSYNC_SCHEMA_SQL, ...EDITOR_SCHEMA_SQL];
 
 export function validateDatabaseName(name) {
   if (typeof name !== 'string' || !DATABASE_NAME_PATTERN.test(name) || name.length > 64) {

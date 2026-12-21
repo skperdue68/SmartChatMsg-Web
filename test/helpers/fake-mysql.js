@@ -4,6 +4,8 @@ const NORMALIZED_TABLES = new Set([
   'smartchatmsg_commands',
   'smartchatmsg_messages',
   'smartchatmsg_publications',
+  'smartchatmsg_editor_sessions',
+  'smartchatmsg_editor_selections',
 ]);
 
 export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = false } = {}) {
@@ -107,6 +109,18 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
     if (/^SELECT guild_id, revision FROM `smartchatmsg_guilds` WHERE guild_id = \?$/i.test(normalized)) {
       return [[...tableFor('smartchatmsg_guilds').values()].filter(row => row.guild_id === params[0]).map(row=>({guild_id:row.guild_id,revision:row.revision})),[]];
     }
+    if (/^DELETE FROM `smartchatmsg_editor_sessions` WHERE expires_at <= \?$/i.test(normalized)) {
+      const store=tableFor('smartchatmsg_editor_sessions');for(const [k,r]of store)if(r.expires_at<=params[0])store.delete(k);return [{affectedRows:1},[]];
+    }
+    if (/^DELETE FROM `smartchatmsg_editor_sessions` WHERE session_hash = \?$/i.test(normalized)) {
+      const store=tableFor('smartchatmsg_editor_sessions');let count=0;for(const [k,r]of store)if(r.session_hash===params[0]){store.delete(k);count++;}return [{affectedRows:count},[]];
+    }
+    if (/^SELECT \* FROM `smartchatmsg_editor_selections` WHERE discord_user_id = \? AND guild_id = \?$/i.test(normalized)) {
+      return [[...tableFor('smartchatmsg_editor_selections').values()].filter(r=>r.discord_user_id===params[0]&&r.guild_id===params[1]).map(r=>({...r})),[]];
+    }
+    if (/^INSERT INTO `smartchatmsg_editor_selections`.*ON DUPLICATE KEY/i.test(normalized)) {
+      const store=tableFor('smartchatmsg_editor_selections');store.set(params[0]+':'+params[1],{discord_user_id:params[0],guild_id:params[1],selected_commands:params[2],updated_at:params[3]});return [{affectedRows:1},[]];
+    }
     const selectAll = /^SELECT \* FROM `([A-Za-z0-9_]+)`$/i.exec(normalized);
     if (selectAll && NORMALIZED_TABLES.has(selectAll[1])) {
       return [[...tableFor(selectAll[1]).values()].map(row => ({ ...row })), []];
@@ -126,6 +140,7 @@ export function createFakeMysql({ failDatabaseCreate = false, failTableCreate = 
       const row = { id: nextId };
       columns.forEach((column, index) => { row[column] = params[index] === undefined ? null : params[index]; });
       if ([...store.values()].some(old => tableName === 'smartchatmsg_guilds' ? old.guild_id === row.guild_id
+        : tableName === 'smartchatmsg_editor_sessions' ? old.session_hash === row.session_hash
         : tableName === 'smartchatmsg_publications' ? old.guild_id === row.guild_id && old.publication_id === row.publication_id
         : tableName === 'smartchatmsg_commands' ? old.command_key === row.command_key : old.message_key === row.message_key)) {
         throw Object.assign(Error('Duplicate entry'),{code:'ER_DUP_ENTRY'});
