@@ -65,7 +65,7 @@ test('database creates guild command tables without extracting per-account data 
   const saved = await store.save('Guild config', lua);
   const database = mysql.state.databases.get('SmartChatMsg');
   for (const table of GUILDSYNC_TABLES) assert.ok(database.tables.has(table), `${table} was created`);
-  assert.equal(SCHEMA_SQL_STATEMENTS.length, 5);
+  assert.equal(SCHEMA_SQL_STATEMENTS.length, 7);
   assert.match(database.schemas.get(GUILDS_TABLE), /`guild_id` VARCHAR\(191\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /`command_name` VARCHAR\(500\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /UNIQUE KEY `smartchatmsg_commands_key` \(`command_key`\)/);

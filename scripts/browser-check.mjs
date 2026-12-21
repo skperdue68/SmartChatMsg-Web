@@ -35,6 +35,7 @@ const browser = await chromium.launch({
   args: ["--no-sandbox", "--disable-crash-reporter"],
 });
 const assets = new Map([
+  ["/publication-preview.js", ["public/publication-preview.js", "text/javascript"]],
   ["/editor-publication.js", ["public/editor-publication.js", "text/javascript"]],
   ["/publication-proposal.js", ["src/editor-publication-proposal.js", "text/javascript"]],
   ["/shared-definitions.js", ["src/shared-definitions.js", "text/javascript"]],
@@ -193,11 +194,18 @@ async function editorGuildPublication(){
   await page.locator('#open').setInputFiles({name:'SmartChatMsg.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(data))});await page.locator('#workspace').waitFor();
   await page.locator('#publish-guild').click();await page.locator('[data-publish-login]').waitFor();const popupWait=page.waitForEvent('popup');await page.locator('[data-publish-login]').click();const popup=await popupWait;await popup.waitForEvent('close');
   await page.locator('[data-publish-command]').first().waitFor();assert.match(await page.locator('.publication-identity').textContent(),/Guild Officer/);assert.equal(await page.locator('[data-publish-command]').isChecked(),false);assert.equal(await page.locator('[data-publish-review]').isDisabled(),true);
-  await page.locator('[data-publish-command]').check();await page.locator('[data-publish-review]').click();await page.locator('[data-publish-confirm]').waitFor();
-  assert.equal(requests.filter(p=>p.endsWith('/publish')).length,0);assert.equal(prepared.length,1);assert.equal(prepared[0].guildId,'761817');assert.doesNotMatch(JSON.stringify(prepared[0]),/Private locked message|lastUsedAt|disabledMessageIds|localMetadata|peerAt|"completed"|"paused"|"enabled"/);assert.deepEqual(prepared[0].commands.map(c=>c.id),['command-one']);
+  let releaseSelection;const selectionGate=new Promise(r=>releaseSelection=r);let heldSelection=false;await context.route(origin+'/api/editor-publication/selection',async route=>{if(route.request().method()==='POST'&&!heldSelection){heldSelection=true;await selectionGate;}await route.continue();});await page.locator('[data-publish-command]').check();await page.locator('[data-publish-close]').click();await page.locator('#publish-guild').click();await page.waitForFunction(()=>document.querySelector('[data-publish-command]')?.disabled);releaseSelection();await page.waitForFunction(()=>document.querySelector('[data-publish-command]')?.checked&&!document.querySelector('[data-publish-command]').disabled);assert.match(await page.locator('.publication-identity').textContent(),/Guild Officer/);await page.locator('[data-publish-review]').click();await page.locator('[data-publish-confirm]').waitFor();
+  assert.equal(requests.filter(p=>p.endsWith('/publish')).length,0);assert.match(await page.locator('.publication-preview').textContent(),/Added messages/);assert.equal(await page.locator('.publication-preview pre').count(),0);assert.equal(prepared.length,1);assert.equal(prepared[0].guildId,'761817');assert.doesNotMatch(JSON.stringify(prepared[0]),/Private locked message|lastUsedAt|disabledMessageIds|localMetadata|peerAt|"completed"|"paused"|"enabled"/);assert.deepEqual(prepared[0].commands.map(c=>c.id),['command-one']);
   await page.locator('[data-publish-confirm]').click();await page.waitForFunction(()=>document.querySelector('.publication-status').textContent.includes('Published revision 1'));
   assert.equal(audits.length,1);assert.equal(requests.filter(p=>p.endsWith('/publish')).length,1);assert.equal(mysql.state.databases.get('SmartChatMsg').tables.get('smartchatmsg_guilds').get('761817').revision,'1');
   await page.locator('[data-publish-close]').click();const out=(await downloadData(page)).Default['@fixture'].$AccountWide;assert.equal(out.commands[1].enabled,false);assert.equal(out.messages[1].enabled,false);assert.equal(out.messages[2].locked,true);assert.equal(out.commandGuildSettings['command-one'].alpha.schedule.reminders[1].completed,true);assert.equal(out.commandGuildSettings['command-one'].alpha.schedule.reminders[1].peerAt,123);assert.equal(out.commandGuildSettings['command-one'].alpha.schedule.localMetadata.private,'keep locally');
+  const otherContext=await browser.newContext({viewport:{width:1440,height:1000}});
+  try{
+   await otherContext.route('https://discord.com/oauth2/authorize**',async route=>{const url=new URL(route.request().url()),callback=origin+'/api/editor-publication/callback?'+new URLSearchParams({state:url.searchParams.get('state'),code:'second-browser-code',iss:'https://discord.com'});await route.fulfill({contentType:'text/html',body:'<!doctype html><script>location.replace('+JSON.stringify(callback)+')</script>'});});
+   const other=await otherContext.newPage();await other.goto(origin);await other.locator('#open').setInputFiles({name:'SmartChatMsg.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(data))});await other.locator('#workspace').waitFor();await other.locator('#publish-guild').click();await other.locator('[data-publish-login]').waitFor();const popupPromise=other.waitForEvent('popup');await other.locator('[data-publish-login]').click();await(await popupPromise).waitForEvent('close');await other.waitForFunction(()=>document.querySelector('[data-publish-command]')?.checked&&!document.querySelector('[data-publish-command]').disabled);assert.equal(audits.length,1,'restoring another browser selection must not publish');
+   const stored=await otherContext.storageState(),restoredContext=await browser.newContext({storageState:stored});
+   try{const restored=await restoredContext.newPage();await restored.goto(origin);await restored.locator('#open').setInputFiles({name:'SmartChatMsg.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(data))});await restored.locator('#workspace').waitFor();await restored.locator('#publish-guild').click();await restored.waitForFunction(()=>document.querySelector('[data-publish-command]')?.checked&&!document.querySelector('[data-publish-command]').disabled);assert.match(await restored.locator('.publication-identity').textContent(),/Guild Officer/);assert.equal(await restored.locator('[data-publish-login]').count(),0);}finally{await restoredContext.close();}
+  }finally{await otherContext.close();}
   await page.locator('#save-server').click();await page.locator('#library-name').fill('Officer library copy');await page.locator('#library-save').click();await page.waitForFunction(()=>document.querySelector('#library-status').textContent.includes('Saved'));await page.locator('#close-dialog').click();
   assert.equal(requests.filter(p=>p.endsWith('/publish')).length,1,'library save and Lua download must not publish');
   await page.locator('#publish-guild').click();await page.locator('[data-publish-logout]').waitFor();await page.locator('[data-publish-logout]').click();await page.locator('[data-publish-login]').waitFor();assert.equal(await page.locator('[data-publish-command]').count(),0);
@@ -1518,6 +1526,7 @@ async function compactReminderReopenPreservesHiddenData(){
 
 try {
   await editorGuildPublication();
+  if(!process.argv.includes('--publication-only')){
   await dailyLimitScope();
   await compactSchedulingSliders();
   await messageApplyBorderAndDisabledLabels();
@@ -1583,7 +1592,9 @@ try {
   await validationAndWeekdays();
 
 
+  }
   console.log(
+    process.argv.includes('--publication-only')?"Browser publication checks passed: persistent sign-in, cross-browser selections, delayed save/reopen, readable preview and explicit publication.":
     "Browser checks passed: account/channel/run-mode preservation, guild timezone scope, latest-runtime merge/conflicts, locked portable privacy, message/pool editing and deletion, named preview, guild timezone/DST calendar with UTC browser, mobile, validation/weekday keys, current-period-only loading and event import/export.",
   );
 } finally {
