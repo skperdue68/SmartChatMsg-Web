@@ -84,11 +84,11 @@ The table `smartchatmsg_library` stores `id` (SHA-256 of the lower-case NFC name
 
 The server also creates three guild-level tables for GuildSync:
 
-- `smartchatmsg_guilds`: `guild_id` (GuildSync guild ID), optional `guild_name`, `updated_at`.
+- `smartchatmsg_guilds`: `guild_id` (numeric ESO guild ID as a decimal string), optional `guild_name`, `updated_at`.
 - `smartchatmsg_commands`: `guild_id`, `command_id`, `command_name`, optional `display_name`, `output_channel`, `run_at`, `settings_json`, `schedule_json`, `updated_at`.
 - `smartchatmsg_messages`: `guild_id`, `command_id`, `message_id`, optional `name`, `display_order`, `text`, `variant`, `updated_at`.
 
-Commands and messages are stored per GuildSync guild ID, not per account. The tables hold only command and message definitions; message usage, cooldowns and other per-user status stay on the GuildSync side. Saving a library configuration does not change these tables. GuildSync fills and updates them through the upsert API below. Keep `password_hash` and `password_salt` private. GuildSync-side file writing is separate and is not changed by this repository.
+Commands and messages are stored per **ESO guild ID**, not per account, Discord server ID or the player's local guild slot. Use the actual `GetGuildId` value recorded in SmartChatMsg's `guildRoster[].guildId` and GuildSync's ESO guild binding. A numeric format cannot establish which system an ID came from: the administrator must configure the correct ESO IDs. The tables hold only command and message definitions; message usage, cooldowns and other per-user status stay on the GuildSync side. Saving a library configuration does not change these tables. GuildSync fills and updates them through the upsert API below. Keep `password_hash` and `password_salt` private. GuildSync-side file writing is separate and is not changed by this repository.
 
 GuildSync can check readiness with `GET /api/integration/status` on the SmartChatMsg server before using the database:
 
@@ -103,11 +103,40 @@ GuildSync can check readiness with `GET /api/integration/status` on the SmartCha
 }
 ```
 
-`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all four library/GuildSync tables usable. With file storage, both values are false. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API.
+`enabled` shows whether `SMARTCHATMSG_DB_ENABLED` is on. `ready` is true only when the database is enabled and a live check finds the `SmartChatMsg` database and all four library/GuildSync tables usable. With file storage, both values are false. This existing endpoint reports **database readiness only**, not whether the independent command integration is enabled or the caller is authorized. The endpoint always returns JSON with status 200 when the check runs, allows only GET and HEAD, and uses the same Host and Origin rules as the library API. It exposes no service credentials or authorized-guild list.
 
 ### GuildSync guild commands API
 
-`GET /api/integration/commands?guildId=GUILD_ID` returns the stored commands and messages for one guild as JSON. `PUT /api/integration/commands?guildId=GUILD_ID` upserts commands and messages for that guild. Both endpoints use the same Host and Origin rules as the library API, return `503` when the database backend is off or its tables are unavailable, and return `400` when `guildId` or the payload is invalid. `GET` returns `404` for an unknown guild. The `PUT` request needs a matching `Origin` header and `Content-Type: application/json`, and allows `GET`, `HEAD` and `PUT` methods.
+The command API is **disabled by default**, independently of library/database storage. To enable it on the hosting server, configure:
+
+```dotenv
+SMARTCHATMSG_INTEGRATION_ENABLED=true
+# Set a newly generated server-only secret here; do not use a library password.
+SMARTCHATMSG_INTEGRATION_TOKEN=
+# Replace with the actual authorized ESO guild IDs, comma-separated.
+SMARTCHATMSG_INTEGRATION_GUILD_IDS=1234567890
+```
+
+Generate the token with an established secure generator, for example `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`, and store it securely on the SmartChatMsg-Web host and the authorized calling backend. Enabling the integration without a valid token (32–512 bearer-token characters, no whitespace) or explicit guild-ID list fails startup with a configuration error that does not include the values. A configured token alone does not enable the API. Changes require a server restart. The existing library still works when integration is disabled.
+
+Every command API request, including GET and HEAD, requires `Authorization: Bearer <server-only token>`. The credential grants reads/writes only for the configured ESO guild IDs; there is no wildcard. Call from a trusted backend over HTTPS, or loopback HTTP on the same host. Forward the Authorization header through the reverse proxy. Never send credentials in a URL, log them, embed them in browser code, or put them into SavedVariables/exported configurations. There is no browser service-login flow. The calling backend must separately authorize its own users before exercising these service privileges; GuildSync-side user/publication controls are a later stage.
+
+`GET /api/integration/commands?guildId=GUILD_ID` returns the stored commands and messages for one guild as JSON. `PUT /api/integration/commands?guildId=GUILD_ID` upserts commands and messages for that guild. `HEAD` follows GET authorization/status without a response body. Only GET, HEAD and PUT are supported. PUT requires `Content-Type: application/json`. Authenticated server requests need no Origin header; if one is sent, it must match the existing Host/Origin policy. Matching Host/Origin without a credential grants nothing. The separate library API retains its existing Origin and entry-password rules.
+
+Provide exactly one `guildId` query parameter. The value and returned/stored identity are canonical **decimal strings** of 1–32 digits, positive and without leading zeros, whitespace, signs, fractions or exponent notation. Never convert an ESO guild ID to a JavaScript Number; doing so can lose precision. A player guild slot can change between accounts and must not be used as the shared identity.
+
+Command API responses use `Cache-Control: no-store`:
+
+| Status | Meaning |
+| --- | --- |
+| `401` | Missing/invalid service credential; includes a Bearer challenge. |
+| `403` | Credential does not authorize this ESO guild, or existing Host/Origin rules reject the request. |
+| `400` | Missing, repeated or invalid guild ID, or invalid payload. |
+| `404` | Authorized guild has no published catalog. |
+| `405` | Unsupported method after authentication/authorization. |
+| `503` | Integration disabled, database backend off, or database data unavailable. |
+
+Integration enablement, credentials and guild authorization are checked before command data access or request-body buffering. Numeric IDs are also validated at the database-store boundary. This stage adds no GuildSync file access, watchers, automatic distribution, publication revisions, or changes to local user preferences.
 
 The `PUT` body has `guildName` (optional text or null) and a `commands` array. Each command requires `id` and `name`, and has optional `displayName`, `outputChannel`, `runAt`, `settings`, `schedule` and `messages`. Each message has an `id`, required `text`, and optional `name`, `displayOrder` and `variant`. A command that already exists is updated only with the fields sent; omitted fields stay unchanged. When a command includes `messages`, that command's message list is replaced by the sent list; an empty list clears it. Commands not included in the request stay in the database. Unknown fields are ignored.
 

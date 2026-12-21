@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeEsoGuildId as normalizeGuildId } from './integration-access.js';
 import {
   createExclusiveLock,
   createPasswordGuard,
@@ -146,12 +147,6 @@ const normalizeDisplayOrder = value => {
   if (value === null) return null;
   if (!Number.isInteger(value) || value < 1 || value > 1000000) throw badInput('Message displayOrder must be a whole number from 1 to 1000000.');
   return value;
-};
-const normalizeGuildId = value => {
-  if (typeof value !== 'string' || !value.trim()) throw badInput('Provide a guildId query parameter.');
-  const guildId = value.trim();
-  if (guildId.length > 191 || /[\u0000-\u001f\u007f]/.test(guildId)) throw badInput('The guildId is invalid or too long.');
-  return guildId;
 };
 const normalizeCommandPayload = payload => {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw badInput('Provide a JSON object.');
