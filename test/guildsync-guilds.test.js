@@ -12,7 +12,16 @@ import { createServer } from '../src/server.js';
 import { createFakeMysql } from './helpers/fake-mysql.js';
 
 const lua = 'SmartChatMsgSavedVars = { Default = { ["@example"] = { ["$AccountWide"] = {} } } }';
-const makeStore = (mysql, options = {}) => createDatabaseLibraryStore({ user: 'smartchatmsg', password: 'db-secret', mysql, ...options });
+const makeStore = (mysql, options = {}) => {
+  const store = createDatabaseLibraryStore({ user:'smartchatmsg', password:'db-secret', mysql, ...options });
+  const publish = store.upsertGuildCommands.bind(store), revisions = new Map(); let sequence = 0;
+  store.upsertGuildCommands = async (guildId, payload) => {
+    const result = await publish(guildId, {expectedRevision:revisions.get(guildId) || '0', publicationId:`fixture-${++sequence}`, ...payload});
+    revisions.set(guildId,result.guild.revision);
+    return result.guild;
+  };
+  return store;
+};
 
 function payload() {
   return {
@@ -42,9 +51,7 @@ function payload() {
           eventTime: '08:00 PM',
           timeZone: 'ET',
           recurrence: 'WEEKLY',
-          enabled: true,
-          paused: false,
-          reminders: { 1: { id: 'period-one', messageIds: { 1: 'msg-three' } } },
+          reminders: { 1: { id:'period-one', label:'Announcement', start:{kind:'OFFSET',minutes:-60}, finish:{kind:'OFFSET',minutes:0}, once:false, lateMinutes:5, intervalMinutes:60, timeSensitive:false, messageIds:{1:'msg-three'} } },
         },
         messages: [{ id: 'msg-three', name: 'Reminder', text: 'Alpha reminder', displayOrder: 1, variant: 'REGULAR' }],
       },
@@ -58,7 +65,7 @@ test('database creates guild command tables without extracting per-account data 
   const saved = await store.save('Guild config', lua);
   const database = mysql.state.databases.get('SmartChatMsg');
   for (const table of GUILDSYNC_TABLES) assert.ok(database.tables.has(table), `${table} was created`);
-  assert.equal(SCHEMA_SQL_STATEMENTS.length, 4);
+  assert.equal(SCHEMA_SQL_STATEMENTS.length, 5);
   assert.match(database.schemas.get(GUILDS_TABLE), /`guild_id` VARCHAR\(191\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /`command_name` VARCHAR\(500\) NOT NULL/);
   assert.match(database.schemas.get(COMMANDS_TABLE), /UNIQUE KEY `smartchatmsg_commands_key` \(`command_key`\)/);
@@ -159,42 +166,53 @@ test('guild upsert validates guild ids and command/message payloads before writi
 
 test('the guild command HTTP API reads and upserts by guildId with filters and safe errors', async () => {
   const mysql = createFakeMysql();
+  const token = 'test-only-service-credential-0123456789';
+  const auth = {authorization: `Bearer ${token}`};
+  const request = (url, options = {}) => fetch(url, {...options, headers: {...auth, ...options.headers}});
   const server = createServer({
     databaseEnabled: true,
+    integration: {enabled:true, token, guildIds:['111','222']},
     database: { host: 'db.local', port: 3307, user: 'smartchatmsg', password: 'db-secret', database: 'SmartChatMsg', connectionLimit: 4 },
     mysql,
   });
   await server.ready;
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const root = `http://127.0.0.1:${server.address().port}`;
-  const put = (guildId, body, headers = {}) => fetch(`${root}/api/integration/commands${guildId === undefined ? '' : '?guildId=' + encodeURIComponent(guildId)}`, {
+  const revisions = new Map(); let sequence = 0;
+  const put = async (guildId, body, headers = {}) => {
+    const response = await request(`${root}/api/integration/commands${guildId === undefined ? '' : '?guildId=' + encodeURIComponent(guildId)}`, {
     method: 'PUT',
     headers: { origin: root, 'content-type': 'application/json', ...headers },
-    body: JSON.stringify(body),
+    body: JSON.stringify({expectedRevision:revisions.get(guildId) || '0', publicationId:`http-${++sequence}`, ...body}),
   });
+    if(response.ok)revisions.set(guildId,(await response.clone().json()).guild.revision);
+    return response;
+  };
   try {
     const created = await put('111', payload());
     assert.equal(created.status, 200);
     const createdBody = await created.json();
     assert.equal(createdBody.guild.guildId, '111');
     assert.equal(createdBody.guild.commands.length, 2);
-    const read = await fetch(root + '/api/integration/commands?guildId=111');
+    const read = await request(root + '/api/integration/commands?guildId=111');
     assert.equal(read.status, 200);
-    assert.deepEqual(await read.json(), createdBody);
-    const head = await fetch(root + '/api/integration/commands?guildId=111', { method: 'HEAD' });
+    assert.equal(read.headers.get('x-smartchatmsg-publication-version'),'1');
+    assert.deepEqual(await read.json(), {guild:createdBody.guild});
+    const head = await request(root + '/api/integration/commands?guildId=111', { method: 'HEAD' });
     assert.equal(head.status, 200);
+    assert.equal(head.headers.get('x-smartchatmsg-publication-version'),'1');
     assert.equal(await head.text(), '');
 
-    assert.equal((await fetch(root + '/api/integration/commands?guildId=222')).status, 404);
-    assert.equal((await fetch(root + '/api/integration/commands')).status, 400);
+    assert.equal((await request(root + '/api/integration/commands?guildId=222')).status, 404);
+    assert.equal((await request(root + '/api/integration/commands')).status, 400);
     assert.equal((await put(undefined, { commands: [] })).status, 400);
-    const wrongMethod = await fetch(root + '/api/integration/commands?guildId=111', { method: 'POST' });
+    const wrongMethod = await request(root + '/api/integration/commands?guildId=111', { method: 'POST' });
     assert.equal(wrongMethod.status, 405);
     assert.equal(wrongMethod.headers.get('allow'), 'GET, HEAD, PUT');
-    assert.equal((await put('111', { commands: [] }, { origin: undefined })).status, 403);
+    assert.equal((await put('111', { commands: [] }, { authorization: '' })).status, 401);
     assert.equal((await put('111', { commands: [] }, { origin: 'https://evil.example' })).status, 403);
     assert.equal((await put('111', { commands: [] }, { 'content-type': 'text/plain' })).status, 415);
-    const invalidJson = await fetch(root + '/api/integration/commands?guildId=111', {
+    const invalidJson = await request(root + '/api/integration/commands?guildId=111', {
       method: 'PUT', headers: { origin: root, 'content-type': 'application/json' }, body: '{',
     });
     assert.equal(invalidJson.status, 400);
@@ -211,26 +229,29 @@ test('the guild command HTTP API reads and upserts by guildId with filters and s
 
     const database = mysql.state.databases.get('SmartChatMsg');
     database.tables.delete(MESSAGES_TABLE);
-    const missing = await fetch(root + '/api/integration/commands?guildId=111');
+    const missing = await request(root + '/api/integration/commands?guildId=111');
     assert.equal(missing.status, 503);
     assert.deepEqual(await missing.json(), { error: 'GuildSync data is not available.' });
     assert.equal((await put('111', { commands: [] })).status, 503);
-    assert.equal((await (await fetch(root + '/api/integration/status')).json()).database.ready, false);
+    assert.equal((await (await request(root + '/api/integration/status')).json()).database.ready, false);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
 });
 
 test('the guild command HTTP API is unavailable in file storage mode', async () => {
-  const server = createServer();
+  const token = 'test-only-service-credential-0123456789';
+  const auth = {authorization: `Bearer ${token}`};
+  const request = (url, options = {}) => fetch(url, {...options, headers: {...auth, ...options.headers}});
+  const server = createServer({integration:{enabled:true,token,guildIds:['111']}});
   await server.ready;
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const root = `http://127.0.0.1:${server.address().port}`;
   try {
-    const read = await fetch(root + '/api/integration/commands?guildId=111');
+    const read = await request(root + '/api/integration/commands?guildId=111');
     assert.equal(read.status, 503);
     assert.deepEqual(await read.json(), { error: 'The database backend is not enabled.' });
-    const write = await fetch(root + '/api/integration/commands?guildId=111', {
+    const write = await request(root + '/api/integration/commands?guildId=111', {
       method: 'PUT', headers: { origin: root, 'content-type': 'application/json' }, body: JSON.stringify({ commands: [] }),
     });
     assert.equal(write.status, 503);

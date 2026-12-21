@@ -6,6 +6,7 @@ import { resolve, dirname } from "node:path";
 import { createLibraryStore } from './library-store.js';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES, LibraryError } from './library-core.js';
 import { createDatabaseLibraryStore, DEFAULT_DATABASE_NAME, LIBRARY_TABLE } from './database-library-store.js';
+import { integrationConfiguration, authorizeIntegrationRequest } from './integration-access.js';
 const MAX_REQUEST_BYTES = 40 * 1024 * 1024 + 16384;
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
 const paths = {
@@ -29,13 +30,17 @@ export function readConfig(env=process.env){
  if(!Number.isInteger(databasePort)||databasePort<1||databasePort>65535)throw Error('MARIADB_PORT must be 1-65535.');
  const databaseUser=env.MARIADB_USER||'';
  if(databaseEnabled&&!databaseUser)throw Error('MARIADB_USER is required when SMARTCHATMSG_DB_ENABLED is enabled.');
- return {host,port,publicOrigin,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
+ const integration=integrationConfiguration({enabled:flag('SMARTCHATMSG_INTEGRATION_ENABLED',false),token:env.SMARTCHATMSG_INTEGRATION_TOKEN,guildIds:String(env.SMARTCHATMSG_INTEGRATION_GUILD_IDS||'').split(',').map(id=>id.trim()).filter(Boolean)});
+ return {host,port,publicOrigin,libraryDir:resolve(env.LIBRARY_DIR || 'data/shared-library'),libraryMaxFiles:positive('LIBRARY_MAX_FILES',DEFAULT_MAX_FILES),libraryMaxBytes:positive('LIBRARY_MAX_BYTES',DEFAULT_MAX_BYTES),maxConcurrentUploads:positive('MAX_CONCURRENT_UPLOADS',4),databaseEnabled,integration,database:{host:env.MARIADB_HOST||'127.0.0.1',port:databasePort,user:databaseUser,password:env.MARIADB_PASSWORD||'',database:DEFAULT_DATABASE_NAME,connectionLimit:positive('MARIADB_CONNECTION_LIMIT',10)}};
 }
 export function createServer(options={}) {
   const config=readConfig({
     HOST:options.host,PORT:options.port,PUBLIC_ORIGIN:options.publicOrigin,LIBRARY_DIR:options.libraryDir,
     LIBRARY_MAX_FILES:options.libraryMaxFiles,LIBRARY_MAX_BYTES:options.libraryMaxBytes,MAX_CONCURRENT_UPLOADS:options.maxConcurrentUploads,
     SMARTCHATMSG_DB_ENABLED:options.databaseEnabled,
+    SMARTCHATMSG_INTEGRATION_ENABLED:options.integration?.enabled,
+    SMARTCHATMSG_INTEGRATION_TOKEN:options.integration?.token,
+    SMARTCHATMSG_INTEGRATION_GUILD_IDS:options.integration?.guildIds?.join(','),
     MARIADB_HOST:options.database?.host,MARIADB_PORT:options.database?.port,MARIADB_USER:options.database?.user,
     MARIADB_PASSWORD:options.database?.password,MARIADB_CONNECTION_LIMIT:options.database?.connectionLimit,
   });
@@ -79,10 +84,20 @@ export function createServer(options={}) {
       res.writeHead(403);
       return res.end("Origin not allowed.");
     }
+    let integrationGuildId;
+    if (path === '/api/integration/commands') {
+      try { integrationGuildId = authorizeIntegrationRequest(req, query, config.integration); }
+      catch (error) {
+        return json(error.status, {error:error.message}, error.status === 401 ? {'WWW-Authenticate':'Bearer realm="GuildSync integration"'} : {});
+      }
+      if (!config.databaseEnabled) return json(503, {error:'The database backend is not enabled.'});
+      // Advertise CAS/idempotent publication only after service/guild authorization.
+      res.setHeader('X-SmartChatMsg-Publication-Version','1');
+    }
     if (api) {
       try {
         if ((path === '/api/library' && req.method === 'POST') || (path.startsWith('/api/library/') && req.method === 'DELETE') || (req.method==='POST'&&/^\/api\/library\/[a-f0-9]{64}\/load$/.test(path)) || (path === '/api/integration/commands' && req.method === 'PUT')) {
-          if (!req.headers.origin) return json(403, {error:'A matching Origin is required.'});
+          if (path !== '/api/integration/commands' && !req.headers.origin) return json(403, {error:'A matching Origin is required.'});
           if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return json(415, {error:'Use application/json.'});
           if (Number(req.headers['content-length']) > MAX_REQUEST_BYTES) return json(413, {error:'Request is too large.'});
           // Each in-flight upload may buffer up to 40 MiB, so only a few are accepted at once.
@@ -101,11 +116,10 @@ export function createServer(options={}) {
           } finally { activeUploads--; }
           if (!body || typeof body !== 'object' || Array.isArray(body)) return json(400, {error:'Provide a JSON object.'});
           if (path === '/api/integration/commands') {
-            if (!config.databaseEnabled) return json(503, {error:'The database backend is not enabled.'});
             try {
-              return json(200, {guild: await library.upsertGuildCommands(query.get('guildId') ?? '', body)});
+              return json(200, await library.upsertGuildCommands(integrationGuildId, body));
             } catch (error) {
-              if (error instanceof LibraryError) return json(error.status, {error:error.message});
+              if (error instanceof LibraryError) return json(error.status, {error:error.message, ...(error.code ? {code:error.code} : {}), ...(error.currentRevision !== undefined ? {currentRevision:error.currentRevision} : {})});
               return json(503, {error:'GuildSync data is not available.'});
             }
           }
@@ -116,13 +130,12 @@ export function createServer(options={}) {
         if (req.method !== 'GET' && req.method !== 'HEAD') return json(405, {error:'Method not allowed.'}, {Allow:path === '/api/library' ? 'GET, HEAD, POST' : path.startsWith('/api/library/') ? 'GET, HEAD, DELETE' : path === '/api/integration/commands' ? 'GET, HEAD, PUT' : 'GET, HEAD'});
         if (path === '/api/integration/status') return json(200, {database:await databaseStatus()});
         if (path === '/api/integration/commands') {
-          if (!config.databaseEnabled) return json(503, {error:'The database backend is not enabled.'});
           try {
-            const guild = await library.guildData(query.get('guildId') ?? '');
+            const guild = await library.guildData(integrationGuildId);
             if (!guild) return json(404, {error:'Guild not found.'});
             return json(200, {guild});
           } catch (error) {
-            if (error instanceof LibraryError) return json(error.status, {error:error.message});
+            if (error instanceof LibraryError) return json(error.status, {error:error.message, ...(error.code ? {code:error.code} : {}), ...(error.currentRevision !== undefined ? {currentRevision:error.currentRevision} : {})});
             return json(503, {error:'GuildSync data is not available.'});
           }
         }
