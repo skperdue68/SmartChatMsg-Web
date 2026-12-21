@@ -1,3 +1,5 @@
+import {mountEditorPublication} from '/editor-publication.js';
+import {resolvePublicationGuild,publicationCommands,buildEditorPublication} from '/publication-proposal.js';
 import { schedulingSlider, schedulingValue, bindSchedulingSliders, setSchedulingSliderValue, bindSliderKeyboard, sliderKeyboardHelp } from "/scheduling-sliders.js";
 import { exportEventBundle, readEventBundle, reviewEventImport, importEventBundle } from "/portable.js";
 import {
@@ -49,6 +51,7 @@ const status = (s, error = false) => {
   $("#status").textContent = s;
   $("#status").classList.toggle("error", error);
 };
+mountEditorPublication({button:$('#publish-guild'),dialog:$('#publication-dialog'),snapshot:()=>({accountName,guildName:guild,editRevision,account:account()}),resolve:s=>resolvePublicationGuild(s.account,s.guildName),commands:s=>publicationCommands(s.account,s.guildName),build:(s,ids)=>buildEditorPublication(s.account,s.guildName,ids)});
 function overlapNotes(schedule,conflicts=model.timelineConflicts(schedule)){
   return conflicts.map(c=>{
     const clock=t=>new Date(t*1000).toLocaleString('en-US',{timeZone:zoneNames[schedule.timeZone||'ET'],month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'});

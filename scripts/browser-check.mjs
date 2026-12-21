@@ -1,3 +1,5 @@
+import {createServer as createNetServer} from 'node:net';
+import {createFakeMysql} from '../test/helpers/fake-mysql.js';
 import assert from "node:assert/strict";
 import * as model from "../src/model.js";
 import { readFile, mkdir, mkdtemp, readdir, unlink, rmdir } from "node:fs/promises";
@@ -33,6 +35,9 @@ const browser = await chromium.launch({
   args: ["--no-sandbox", "--disable-crash-reporter"],
 });
 const assets = new Map([
+  ["/editor-publication.js", ["public/editor-publication.js", "text/javascript"]],
+  ["/publication-proposal.js", ["src/editor-publication-proposal.js", "text/javascript"]],
+  ["/shared-definitions.js", ["src/shared-definitions.js", "text/javascript"]],
   ["/", ["public/index.html", "text/html"]],
   ["/style.css", ["public/style.css", "text/css"]],
   ["/app.js", ["public/app.js", "text/javascript"]],
@@ -174,6 +179,32 @@ async function compactSchedulingSliders(){
 async function setRange(locator, value) {
   await locator.evaluate((el, value) => { el.value=String(value); el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); }, value);
 }
+async function editorGuildPublication(){
+ const reservation=createNetServer();await new Promise(r=>reservation.listen(0,'127.0.0.1',r));const port=reservation.address().port;await new Promise(r=>reservation.close(r));
+ const origin='http://127.0.0.1:'+port,mysql=createFakeMysql(),officer='123456789012345678',audits=[];
+ const server=createServer({publicOrigin:origin,databaseEnabled:true,database:{user:'test'},mysql,integration:{enabled:true,token:'test-only-service-credential-0123456789',guildIds:['761817']},editorPublishing:{enabled:true,clientId:'987654321098765432',clientSecret:'test-only-discord-secret-0123456789',guilds:{761817:[officer]}},editorFetch:async(url)=>new Response(JSON.stringify(String(url).includes('/oauth2/token')?{access_token:'test-only-access-token',token_type:'Bearer',scope:'identify'}:{id:officer,username:'Officer',global_name:'Guild Officer'}),{headers:{'content-type':'application/json'}}),editorAudit:entry=>audits.push(entry)});
+ let page;try{
+  await server.ready;await new Promise((r,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',r);});
+  const context=await browser.newContext({viewport:{width:1440,height:1000}});page=await context.newPage();const errors=[],requests=[],prepared=[];page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',req=>{const path=new URL(req.url()).pathname;if(path.startsWith('/api/editor-publication/'))requests.push(path);if(path.endsWith('/prepare'))prepared.push(req.postDataJSON());});
+  await context.route('https://discord.com/oauth2/authorize**',async route=>{const url=new URL(route.request().url()),callback=origin+'/api/editor-publication/callback?'+new URLSearchParams({state:url.searchParams.get('state'),code:'test-code',iss:'https://discord.com'});await route.fulfill({contentType:'text/html',body:'<!doctype html><script>location.replace('+JSON.stringify(callback)+')</script>'});});
+  await page.goto(origin);const data=fixture(),a=data.Default['@fixture'].$AccountWide;a.guildRoster=numeric([{guildId:761817,guildName:'alpha',guildIndex:4},{guildId:202,guildName:'Beta',guildIndex:2}]);a.guildRosterUpdatedAt=100;a.commands[1].enabled=false;a.messages[1].enabled=false;a.commandGuildSettings['command-one'].alpha.disabledMessageIds={'message-one':true};
+  a.messages[2]={id:'private',commandId:'command-one',guildName:'alpha',guildIndex:4,text:'Private locked message',locked:true};
+  await page.locator('#open').setInputFiles({name:'SmartChatMsg.lua',mimeType:'text/plain',buffer:Buffer.from(writeSavedVariables(data))});await page.locator('#workspace').waitFor();
+  await page.locator('#publish-guild').click();await page.locator('[data-publish-login]').waitFor();const popupWait=page.waitForEvent('popup');await page.locator('[data-publish-login]').click();const popup=await popupWait;await popup.waitForEvent('close');
+  await page.locator('[data-publish-command]').first().waitFor();assert.match(await page.locator('.publication-identity').textContent(),/Guild Officer/);assert.equal(await page.locator('[data-publish-command]').isChecked(),false);assert.equal(await page.locator('[data-publish-review]').isDisabled(),true);
+  await page.locator('[data-publish-command]').check();await page.locator('[data-publish-review]').click();await page.locator('[data-publish-confirm]').waitFor();
+  assert.equal(requests.filter(p=>p.endsWith('/publish')).length,0);assert.equal(prepared.length,1);assert.equal(prepared[0].guildId,'761817');assert.doesNotMatch(JSON.stringify(prepared[0]),/Private locked message|lastUsedAt|disabledMessageIds|"paused"|"enabled"/);assert.deepEqual(prepared[0].commands.map(c=>c.id),['command-one']);
+  await page.locator('[data-publish-confirm]').click();await page.waitForFunction(()=>document.querySelector('.publication-status').textContent.includes('Published revision 1'));
+  assert.equal(audits.length,1);assert.equal(requests.filter(p=>p.endsWith('/publish')).length,1);assert.equal(mysql.state.databases.get('SmartChatMsg').tables.get('smartchatmsg_guilds').get('761817').revision,'1');
+  await page.locator('[data-publish-close]').click();const out=(await downloadData(page)).Default['@fixture'].$AccountWide;assert.equal(out.commands[1].enabled,false);assert.equal(out.messages[1].enabled,false);assert.equal(out.messages[2].locked,true);
+  await page.locator('#save-server').click();await page.locator('#library-name').fill('Officer library copy');await page.locator('#library-save').click();await page.waitForFunction(()=>document.querySelector('#library-status').textContent.includes('Saved'));await page.locator('#close-dialog').click();
+  assert.equal(requests.filter(p=>p.endsWith('/publish')).length,1,'library save and Lua download must not publish');
+  await page.locator('#publish-guild').click();await page.locator('[data-publish-logout]').waitFor();await page.locator('[data-publish-logout]').click();await page.locator('[data-publish-login]').waitFor();assert.equal(await page.locator('[data-publish-command]').count(),0);
+  assert.deepEqual(errors,[]);await context.close();page=null;
+ }finally{if(page)await page.context().close();await new Promise(r=>server.close(r));}
+}
+
 async function open(data) {
   const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
@@ -1486,6 +1517,7 @@ async function compactReminderReopenPreservesHiddenData(){
 }
 
 try {
+  await editorGuildPublication();
   await dailyLimitScope();
   await compactSchedulingSliders();
   await messageApplyBorderAndDisabledLabels();

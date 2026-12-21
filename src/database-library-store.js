@@ -205,6 +205,11 @@ const normalizeCommandPayload = payload => {
   return { ...metadata, guildName, commands };
 };
 
+// Validate the exact post-merge catalog without writing or reserving a revision.
+export function previewGuildPublication(current,payload){
+  return mergePublication(current,normalizeCommandPayload(payload));
+}
+
 async function withTransaction(pool, action) {
   if (typeof pool.getConnection !== 'function') throw Error('Guild publication requires database transactions.');
   const connection = await pool.getConnection();
